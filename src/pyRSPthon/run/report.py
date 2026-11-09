@@ -88,10 +88,11 @@ def set_style(styled: bool):
 
 def fmt_duration(seconds: float) -> str:
     seconds = max(0.0, seconds)
-    if seconds < 10:
+    # Decide the unit on the rounded value so 59.6 s does not print as "60s".
+    if round(seconds, 1) < 10:
         return f"{seconds:.1f}s"
-    if seconds < 60:
-        return f"{seconds:.0f}s"
+    if round(seconds) < 60:
+        return f"{round(seconds)}s"
     minutes, secs = divmod(round(seconds), 60)
     if minutes < 60:
         return f"{minutes}m {secs:02d}s"
@@ -124,7 +125,7 @@ def header_block(
             None,
         ),
         (
-            f" {'max iter':<13} {max_iter:<12} {'solver attempts':<16} {max_solver_it}",
+            f" {'max iter':<13} {max_iter:<12} {'max solver it':<16} {max_solver_it}",
             None,
         ),
         (f" {'saving':<13} {saving}", None),
@@ -192,26 +193,24 @@ def rspt_time_line(seconds, attempt=1, max_attempts=1):
     return (f"   {text}", "dim")
 
 
-def sigdiff_line(sigdiff):
-    """Self-energy convergence detail from dmft_hist (None when not found)."""
-    if sigdiff is None:
-        return ("   sigdiff  not reported in dmft_hist", "dim")
-    mats, real, mats_ok, real_ok = sigdiff
-    return (
-        f"   sigdiff  matsubara {_value(mats)} {_mark(mats_ok)}"
-        f"    real axis {_value(real)} {_mark(real_ok)}",
-        "dim",
-    )
-
-
-def stop_line(stop_file):
-    mark = "■ " if GLYPHS.styled else ""
-    return (f" {mark}Stopped: found abort file {stop_file!r}", "yellow")
+def solver_step_line(step, max_steps, sigdiff, sigma_acc, seconds):
+    """One progress line per RSPt run that stopped before the density."""
+    text = f" solver {step}/{max_steps}"
+    if sigdiff is not None:
+        mats, real, mats_ok, real_ok = sigdiff
+        text += (
+            f"   sigdiff matsubara {_value(mats)} {_mark(mats_ok)}"
+            f"  real {_value(real)} {_mark(real_ok)}"
+            f"  (target {_value(sigma_acc)})"
+        )
+    else:
+        text += "   sigdiff not available"
+    text += f"   {fmt_duration(seconds)}"
+    return (text, None)
 
 
 def summary_block(
-    converged,
-    diverged,
+    status,
     fsq,
     delta_e,
     etot,
@@ -220,27 +219,48 @@ def summary_block(
     it,
     performed,
     max_iter,
+    max_solver_it,
+    invocations,
     elapsed,
+    detail="",
 ):
+    """
+    status: "converged", "diverged", "not-converged", "solver", "stopped"
+    or "interrupted". detail: abort file name or signal name.
+    """
     g = GLYPHS
     plural = "iteration" if it == 1 else "iterations"
     tail = f" after {it} {plural} ({performed} this run)"
-    if diverged:
+    hint = None
+    if status == "diverged":
         word = "✗ Diverged" if g.styled else "DIVERGED"
         head = (f" {word}{tail}", "red")
-    elif converged:
+    elif status == "converged":
         word = "✓ Converged" if g.styled else "CONVERGED"
         head = (f" {word}{tail}", "green")
+    elif status == "solver":
+        word = "✗ Solver not converged" if g.styled else "SOLVER NOT CONVERGED"
+        head = (f" {word}{tail}", "yellow")
+        hint = (
+            f" The self-energy did not converge within --max-solver-it = "
+            f"{max_solver_it} RSPt runs; rerun to continue from the saved sig."
+        )
+    elif status == "stopped":
+        word = "■ Stopped" if g.styled else "STOPPED"
+        head = (f" {word} by abort file {detail!r}{tail}", "yellow")
+        hint = f" Remove {detail!r} before restarting."
+    elif status == "interrupted":
+        word = "✗ Interrupted" if g.styled else "INTERRUPTED"
+        head = (f" {word} by {detail}{tail}", "red")
     else:
         word = "✗ Not converged" if g.styled else "NOT CONVERGED"
         head = (f" {word}{tail} [max iter = {max_iter}]", "yellow")
 
     fsq_text = f"{fsq:.3e}" if math.isfinite(fsq) else g.dash
-    lines = [
-        rule(),
-        head,
-        (f" {'fsq':<6} {fsq_text:<13} (target {fmt_target(fsq_conv)})", None),
-    ]
+    lines = [rule(), head]
+    if hint:
+        lines.append((hint, head[1]))
+    lines.append((f" {'fsq':<6} {fsq_text:<13} (target {fmt_target(fsq_conv)})", None))
     if math.isfinite(e_conv):
         delta = f"{delta_e:.2e}" if math.isfinite(delta_e) else g.dash
         lines.append(
@@ -248,6 +268,7 @@ def summary_block(
         )
     if math.isfinite(etot):
         lines.append((f" {'etot':<6} {etot:.10f} Ry", None))
+    lines.append((f" RSPt runs {invocations}", None))
     lines.append((f" total time {fmt_duration(elapsed)}", None))
     lines.append(rule())
     return lines

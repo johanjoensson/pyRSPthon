@@ -3,12 +3,14 @@ import os
 import datetime
 import glob
 import logging
+import math
 import sys
 import time
 from dataclasses import dataclass
 
 from . import report
 from . import run_rspt
+from .rspt import RunInterrupted
 
 logger = logging.getLogger("pyRSPthon.runs")
 
@@ -39,31 +41,39 @@ class RunState:
 
 def setup_logging(verbosity: int = 0):
     """
-    Log to the console (stdout) and to runs.info. Safe to call more than once.
+    Log to the console (stdout) and to runs.info in the current directory.
+    Handlers are rebuilt on every call so they always follow the current
+    working directory. Safe to call more than once.
     verbosity: -1 = summary only, 0 = per-iteration progress, 1 = debug detail.
     The runs.info file always gets everything.
     """
     logger.setLevel(logging.DEBUG)
+    logger.propagate = False
     styled = report.detect_style()
     report.set_style(styled)
-    if not logger.handlers:
-        console = logging.StreamHandler(sys.stdout)
-        logfile = logging.FileHandler("runs.info")
-        logfile.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
-        logger.addHandler(console)
-        logger.addHandler(logfile)
+    for handler in list(logger.handlers):
+        logger.removeHandler(handler)
+        handler.close()
+    console = logging.StreamHandler(sys.stdout)
+    logfile = logging.FileHandler("runs.info", encoding="utf-8")
+    logfile.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
     if verbosity < 0:
-        console_level = report.SUMMARY
+        console.setLevel(report.SUMMARY)
     elif verbosity == 0:
-        console_level = logging.INFO
+        console.setLevel(logging.INFO)
     else:
-        console_level = logging.DEBUG
+        console.setLevel(logging.DEBUG)
+    console.setFormatter(report.ConsoleFormatter(styled))
+    logger.addHandler(console)
+    logger.addHandler(logfile)
+
+
+def log_to_file(message, level=logging.ERROR):
+    """Write a message to runs.info only (the caller reports it on the console)."""
+    record = logger.makeRecord(logger.name, level, __file__, 0, message, (), None)
     for handler in logger.handlers:
-        if isinstance(handler, logging.StreamHandler) and not isinstance(
-            handler, logging.FileHandler
-        ):
-            handler.setLevel(console_level)
-            handler.setFormatter(report.ConsoleFormatter(styled))
+        if isinstance(handler, logging.FileHandler):
+            handler.handle(record)
 
 
 def _emit(lines, level=logging.INFO):
@@ -82,19 +92,35 @@ def read_convergence():
     Raises:
     =======
     FileNotFoundError if the convergence file does not exist.
+    RuntimeError if it cannot be parsed.
     """
     with open("convergence", "rt") as f:
         fields = f.readline().split()
-    return RunState(
-        fsq=float(fields[0]),
-        it=int(fields[1]),
-        etot=float(fields[2]),
-        ucvol=float(fields[3]),
-        efermi=float(fields[4]),
-    )
+    try:
+        return RunState(
+            fsq=float(fields[0]),
+            it=int(fields[1]),
+            etot=float(fields[2]),
+            ucvol=float(fields[3]),
+            efermi=float(fields[4]),
+        )
+    except (IndexError, ValueError) as exc:
+        raise RuntimeError(
+            f"Could not parse the 'convergence' file (line: {' '.join(fields)!r}): {exc}"
+        ) from exc
 
 
-def init_runs() -> RunState:
+def _convergence_stamp():
+    """Identify the current convergence file (content and mtime), None if absent."""
+    try:
+        with open("convergence", "rt") as f:
+            text = f.read()
+        return text, os.stat("convergence").st_mtime_ns
+    except FileNotFoundError:
+        return None
+
+
+def init_runs(notes: list | None = None) -> RunState:
     """
     Prepare the working directory for an SCF run.
 
@@ -105,21 +131,31 @@ def init_runs() -> RunState:
     Without a convergence file, start fresh: remove leftover *_last, jacob*
     files, and require pot/eparm to be present either both or neither.
 
+    notes: optional list that receives messages about removed files, so the
+    caller can log them after the run header (they are logged directly
+    otherwise).
+
     Returns:
     ========
     RunState - state from the last iteration (defaults if starting fresh)
     """
+    def note(message):
+        if notes is None:
+            logger.info(message)
+        else:
+            notes.append(message)
+
     try:
         state = read_convergence()
     except FileNotFoundError:
         # Fresh start: clear leftovers from any previous run
         for file in last_files:
             if os.path.exists(f"{file}_last"):
-                logger.info(f"Removing {file}_last")
+                note(f"Removing {file}_last")
                 os.remove(f"{file}_last")
         for file in jacob_files:
             if os.path.exists(file):
-                logger.info(f"Removing {file}")
+                note(f"Removing {file}")
                 os.remove(file)
         # Ensure we have either both pot and eparm, or neither
         if not all(os.path.exists(file) for file in start_files) and any(
@@ -128,7 +164,7 @@ def init_runs() -> RunState:
             present = tuple(file for file in start_files if os.path.exists(file))
             raise RuntimeError(
                 "To start a SCF calculation we need either BOTH pot and eparm, "
-                "or NEITHER pot nor eparm nor sig.\n"
+                "or NEITHER pot nor eparm.\n"
                 f"The following files are present: {present}"
             )
         return RunState()
@@ -141,18 +177,27 @@ def init_runs() -> RunState:
     return state
 
 
-def setup_savedir():
+def _free_suffix(path):
+    """First path of the form <path>-N (N = 1, 2, ...) that does not exist."""
+    n = 1
+    while os.path.exists(f"{path}-{n}"):
+        n += 1
+    return f"{path}-{n}"
+
+
+def setup_savedir(rotate: bool = True):
     """
-    Create folder to save data for each iteration.
-    Moves already existing folders to avoid overwriting data.
+    Name the folder that collects the data of each iteration.
+    rotate: move an already existing folder out of the way (fresh start). On a
+    continuation the existing folder is reused so one calculation is not split
+    over several folders.
     Returns:
     ========
     savedir: str - Path to the folder for saving data
     """
     savedir = f"outdir-{datetime.date.today()}"
-    if os.path.exists(savedir):
-        offset = len(glob.glob(f"{savedir}-*")) + 1
-        shutil.move(savedir, f"{savedir}-{offset}")
+    if rotate and os.path.exists(savedir):
+        shutil.move(savedir, _free_suffix(savedir))
     return savedir
 
 
@@ -215,7 +260,7 @@ def read_sigma_acc(greeninp_file="green.inp"):
     return green.convergency[0][1]
 
 
-def read_sigdiff(hist_file="dmft_hist", sig_file="sig"):
+def read_sigdiff(hist_file="dmft_hist", sig_file="sig", sigma_acc=None):
     """
     Read the last self-energy difference reported by RSPt.
 
@@ -233,6 +278,8 @@ def read_sigdiff(hist_file="dmft_hist", sig_file="sig"):
     dmft_hist is kept as a fallback for sig files older than version 7,
     which do not store sigdiff_real.
 
+    sigma_acc: convergence threshold; read from green.inp when not given.
+
     Returns (sigdiff_mats, sigdiff_real, mats_conv, real_conv), or None if
     neither source is available.
     """
@@ -240,7 +287,8 @@ def read_sigdiff(hist_file="dmft_hist", sig_file="sig"):
 
     header = read_sig_header(sig_file)
     if header is not None:
-        sigma_acc = read_sigma_acc()
+        if sigma_acc is None:
+            sigma_acc = read_sigma_acc()
         return (
             header.sigdiff_mats,
             header.sigdiff_real,
@@ -268,20 +316,21 @@ def read_sigdiff(hist_file="dmft_hist", sig_file="sig"):
     return result
 
 
-def solver_converged():
+def density_produced():
     """
-    Check if the DMFT solver has converged.
+    Check whether the last RSPt run produced a new density.
     Returns:
     ========
-    False - if the last iteration did not produce a new density
+    False - if RSPt stopped before the density ("Stop before density."), which
+            is what the DMFT solvers do until the self-energy has converged
     True  - otherwise
     """
-    with open("out", "rt") as f:
-        stopped = any("Stop before density." in line for line in f)
-    if not stopped:
-        return True
-    _emit([report.sigdiff_line(read_sigdiff())], level=logging.DEBUG)
-    return False
+    try:
+        with open("out", "rt") as f:
+            stopped = any("Stop before density." in line for line in f)
+    except FileNotFoundError:
+        raise RuntimeError("RSPt did not write an 'out' file") from None
+    return not stopped
 
 
 def save_solver(solver_it):
@@ -309,8 +358,7 @@ def save_it(savedir, it):
     """
     savedir_it = f"{savedir}/outdir-{it}"
     if os.path.exists(savedir_it):
-        offset = len(glob.glob(f"{savedir_it}-*")) + 1
-        shutil.move(savedir_it, f"{savedir_it}-{offset}")
+        shutil.move(savedir_it, _free_suffix(savedir_it))
     os.makedirs(savedir_it)
     shutil.copy("out", savedir_it)
     shutil.copy("pot", savedir_it)
@@ -336,15 +384,24 @@ def save_it(savedir, it):
         shutil.move(solverdir, savedir_it)
 
 
+def backup_sig():
+    """
+    Copy sig to sig_last. Done after every RSPt run that stopped before the
+    density, so a restart keeps the solver progress of the current iteration.
+    """
+    if os.path.exists("sig"):
+        shutil.copy("sig", "sig_last")
+
+
 def backup_state_files():
     """
     Copy the current state files to their *_last backups.
     """
-    shutil.copy("out", "out_last")
+    if os.path.exists("out"):
+        shutil.copy("out", "out_last")
     shutil.copy("pot", "pot_last")
     shutil.copy("eparm", "eparm_last")
-    if os.path.exists("sig"):
-        shutil.copy("sig", "sig_last")
+    backup_sig()
 
 
 def log_convergence_step(fsq, etot, delta_e):
@@ -399,9 +456,11 @@ def runs(
     save: bool,
     save_solver_it: bool,
     verbosity: int = 0,
-    verbose: bool = False,
     verify_inputs: bool = True,
-    **kwargs,
+    check_rspt: bool = True,
+    h_max: int = 3,
+    max_boundary_mismatch: float = 1e-3,
+    max_core_leakage: float = 1e-3,
 ):
     """
     Run RSPt iterations until convergence is achieved.
@@ -411,34 +470,77 @@ def runs(
     run_prefix: list[str]  - Launcher command (ex. ["mpirun", "-n", "64"])
     fsq_conv: float  - convergence criteria for FSQ
     e_conv: float    - convergence criteria for total energy
-    max_iter: int    - Maximum number of SCF DFT iterations to run
-    max_solver_it: int - Max number of attempts to converge the DMFT self energy (usually 1, but for real axis solvers this should be set higher)
+    max_iter: int    - Maximum number of SCF iterations (new densities) to run
+    max_solver_it: int - Maximum number of RSPt runs per SCF iteration. Real
+                       axis DMFT solvers do one solver step per RSPt run, and
+                       RSPt stops before the density until the self-energy has
+                       converged, so this must be large for them.
     save: bool      - Save data at each SCF iteration
     save_solver_it  - Save data at each solver iteration
     verbosity: int  - Console detail: -1 summary only, 0 progress, 1 debug
-    verbose: bool   - Deprecated alias for verbosity=1
     verify_inputs: bool - Verify green.inp before the first iteration
-    **kwargs        - Arguments passed on to run_rspt
+    check_rspt: bool - Check the RSPt output for common problems
+    h_max, max_boundary_mismatch, max_core_leakage - limits for the output checks
 
     Returns:
     ========
     dict with keys:
       converged: bool  - whether the SCF cycle converged
       diverged: bool   - whether fsq exceeded the divergence guard
+      solver_exhausted: bool - max_solver_it RSPt runs ended before the density
+      status: str      - converged, diverged, not-converged, solver, stopped
+                         or interrupted
       fsq: float       - final fsq
       delta_e: float   - final change in total energy
       etot: float      - final total energy
       it: int          - number of the last completed iteration
+    Raises:
+    =======
+    RuntimeError on errors; KeyboardInterrupt after the summary on Ctrl-C.
     """
-    if verbose and verbosity == 0:
-        verbosity = 1
+    if max_solver_it < 1:
+        raise RuntimeError("--max-solver-it must be at least 1")
     setup_logging(verbosity)
+    try:
+        return _runs(
+            rspt_binary,
+            run_prefix,
+            fsq_conv,
+            e_conv,
+            max_iter,
+            max_solver_it,
+            save,
+            save_solver_it,
+            verify_inputs,
+            dict(
+                check_rspt=check_rspt,
+                h_max=h_max,
+                max_boundary_mismatch=max_boundary_mismatch,
+                max_core_leakage=max_core_leakage,
+            ),
+        )
+    except RuntimeError as err:
+        log_to_file(f"Error: {err}")
+        raise
+
+
+def _runs(
+    rspt_binary,
+    run_prefix,
+    fsq_conv,
+    e_conv,
+    max_iter,
+    max_solver_it,
+    save,
+    save_solver_it,
+    verify_inputs,
+    check_kwargs,
+):
     t_start = time.perf_counter()
     save = save or save_solver_it
-    savedir = None
-    if save:
-        savedir = setup_savedir()
-    state = init_runs()
+    notes = []
+    state = init_runs(notes)
+    savedir = setup_savedir(rotate=state.it == 0) if save else None
     run_command = " ".join(run_prefix + rspt_binary)
     mode = (
         "fresh start"
@@ -457,13 +559,14 @@ def runs(
             started=datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
     )
+    for note in notes:
+        logger.info(f"   {note}")
     if state.it != 0:
         logger.debug(
             f"   previous fsq {state.fsq:.3e}, etot {state.etot:.10f} Ry"
         )
-    settings = ", ".join(f"{key} = {value}" for key, value in kwargs.items())
-    if settings:
-        logger.debug(f"   settings {settings}")
+    settings = ", ".join(f"{key} = {value}" for key, value in check_kwargs.items())
+    logger.debug(f"   settings {settings}")
     with open("hist", "a") as f:
         f.write(f"run command: {run_command}\n")
     if verify_inputs:
@@ -475,44 +578,90 @@ def runs(
     # Always run at least one new iteration before declaring convergence;
     # the energy difference is unknown until we have a new total energy.
     delta_e = float("inf")
-    diverged = False
+    status = None  # why the loop ended early; None = decided by the criteria
+    detail = ""
     it = state.it
     performed = 0
+    invocations = 0
     table_started = False
-    while (
-        not (is_converged := converged(fsq, delta_e, fsq_conv, e_conv))
-        and performed < max_iter
-    ):
-        it += 1
-        performed += 1
-        t_iter = time.perf_counter()
-        if os.path.exists(f"green.inp-{it}"):
-            shutil.copy(f"green.inp-{it}", "green.inp")
+    warned_single_solver_it = False
+    is_converged = False
+    try:
+        while (
+            not (is_converged := converged(fsq, delta_e, fsq_conv, e_conv))
+            and performed < max_iter
+        ):
+            next_it = it + 1
+            t_iter = time.perf_counter()
+            if os.path.exists(f"green.inp-{next_it}"):
+                shutil.copy(f"green.inp-{next_it}", "green.inp")
+            stamp = _convergence_stamp()
 
-        for i in range(1, max_solver_it + 1):
-            stop_file = stop_requested()
-            if stop_file is not None:
-                _emit([report.stop_line(stop_file)], level=report.SUMMARY)
-                raise SystemExit(f"Found a {stop_file} file. Therefore stopping.")
-            if os.path.exists(f"green.inp-{it}-{i}"):
-                shutil.copy(f"green.inp-{it}-{i}", "green.inp")
-            t_rspt = time.perf_counter()
-            run_rspt(rspt_binary, run_prefix, **kwargs)
-            t_rspt = time.perf_counter() - t_rspt
-            _emit(
-                [report.rspt_time_line(t_rspt, i, max_solver_it)],
-                level=logging.DEBUG,
-            )
+            produced = False
+            for i in range(1, max_solver_it + 1):
+                stop_file = stop_requested()
+                if stop_file is not None:
+                    status, detail = "stopped", stop_file
+                    break
+                if os.path.exists(f"green.inp-{next_it}-{i}"):
+                    shutil.copy(f"green.inp-{next_it}-{i}", "green.inp")
+                t_rspt = time.perf_counter()
+                try:
+                    run_rspt(rspt_binary, run_prefix, **check_kwargs)
+                except RunInterrupted as err:
+                    status, detail = "interrupted", err.signame
+                    break
+                t_rspt = time.perf_counter() - t_rspt
+                invocations += 1
 
-            if solver_converged():
+                if density_produced():
+                    produced = True
+                    _emit(
+                        [report.rspt_time_line(t_rspt, i, max_solver_it)],
+                        level=logging.DEBUG,
+                    )
+                    break
+                # RSPt stopped before the density: keep the solver progress.
+                backup_sig()
+                sigma_acc = read_sigma_acc()
+                _emit(
+                    [
+                        report.solver_step_line(
+                            i,
+                            max_solver_it,
+                            read_sigdiff(sigma_acc=sigma_acc),
+                            sigma_acc,
+                            t_rspt,
+                        )
+                    ]
+                )
+                if max_solver_it == 1 and not warned_single_solver_it:
+                    warned_single_solver_it = True
+                    logger.warning(
+                        "RSPt stopped before the density with --max-solver-it 1; "
+                        "real axis solvers need a larger value."
+                    )
+                if save_solver_it:
+                    save_solver(i)
+            if status is not None:
                 break
-            if save_solver_it:
-                save_solver(i)
-        backup_state_files()
-        if save:
-            save_it(savedir, it)
-        t_iter = time.perf_counter() - t_iter
-        if os.path.exists("convergence"):
+            if not produced:
+                # No new density: nothing to test for convergence.
+                status = "solver"
+                break
+
+            it = next_it
+            performed += 1
+            new_stamp = _convergence_stamp()
+            if new_stamp is None or new_stamp == stamp:
+                raise RuntimeError(
+                    "RSPt produced a density but did not write a new "
+                    "'convergence' file; cannot check convergence."
+                )
+            backup_state_files()
+            if save:
+                save_it(savedir, it)
+            t_iter = time.perf_counter() - t_iter
             new_state = read_convergence()
             fsq = new_state.fsq
             etot = new_state.etot
@@ -523,21 +672,23 @@ def runs(
                 _emit(report.table_header())
                 table_started = True
             _emit([report.iteration_row(it, fsq, etot, delta_e, t_iter)])
-        else:
-            logger.warning(
-                "RSPt did not write a convergence file; cannot check convergence."
-            )
-        if fsq > FSQ_MAX:
-            diverged = True
-            logger.error(
-                f"SCF cycle diverged: fsq = {fsq:.3e} > {FSQ_MAX:.1e}. Stopping."
-            )
-            break
+            if not math.isfinite(fsq) or fsq > FSQ_MAX:
+                status = "diverged"
+                logger.error(
+                    f"SCF cycle diverged: fsq = {fsq:.3e} > {FSQ_MAX:.1e}. Stopping."
+                )
+                break
+    except KeyboardInterrupt:
+        status, detail = "interrupted", "Ctrl-C"
+        interrupted_by_user = True
+    else:
+        interrupted_by_user = False
 
+    if status is None:
+        status = "converged" if is_converged else "not-converged"
     _emit(
         report.summary_block(
-            converged=is_converged,
-            diverged=diverged,
+            status=status,
             fsq=fsq,
             delta_e=delta_e,
             etot=etot,
@@ -546,15 +697,22 @@ def runs(
             it=it,
             performed=performed,
             max_iter=max_iter,
+            max_solver_it=max_solver_it,
+            invocations=invocations,
             elapsed=time.perf_counter() - t_start,
+            detail=detail,
         ),
         level=report.SUMMARY,
     )
     logger.debug("Full log in runs.info, per-iteration convergence in runsConvgeLog")
+    if interrupted_by_user:
+        raise KeyboardInterrupt
 
     return dict(
-        converged=is_converged,
-        diverged=diverged,
+        converged=status == "converged",
+        diverged=status == "diverged",
+        solver_exhausted=status == "solver",
+        status=status,
         fsq=fsq,
         delta_e=delta_e,
         etot=etot,

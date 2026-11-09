@@ -11,6 +11,14 @@ import time
 logger = logging.getLogger("pyRSPthon.runs.rspt")
 
 
+class RunInterrupted(Exception):
+    """Raised by run_rspt when the driver received SIGTERM during an RSPt run."""
+
+    def __init__(self, signame: str):
+        super().__init__(f"Received {signame}")
+        self.signame = signame
+
+
 def check_reset_fields(fields: list[str], t: int, e: int, l: int):
     """
     Check the node reset flag. Raise an exception if it is set.
@@ -75,18 +83,15 @@ def check_boundary_densities(
     mt_density: float - MT density to check
     """
     tol = max_boundary_mismatch if h <= h_max else 0.1
-    if len(fields) == 5:
+    if len(fields) == 5 and fields[-1] == "mt":
         t = int(fields[0])
         h = int(fields[1])
         mt_density = float(fields[2])
-        assert fields[-1] == "mt"
-    elif len(fields) == 4:
+    elif len(fields) == 4 and fields[-1] == "mt":
         h = int(fields[0])
         mt_density = float(fields[1])
-        assert fields[-1] == "mt"
-    elif len(fields) == 3:
+    elif len(fields) == 3 and fields[-1] == "int":
         int_density = float(fields[0])
-        assert fields[-1] == "int"
         if abs(mt_density - int_density) > tol:
             raise RuntimeError(
                 f"Fourier mesh is not dense enough. Density mismatch for type {t} harmonic {h} is {abs(mt_density - int_density)}."
@@ -148,8 +153,8 @@ def check_rspt_run(h_max: int, max_boundary_mismatch: float, max_core_leakage: f
     Parameters:
     ===========
     h_max: int - Maximum harmonics to check for fine matching at the MT boundaries (usually 3 or 4)
-    max_boundary_mismatch: float - Maximum allowed density mismatch at MT boundary (usually 1e3 or 1e4)
-    max_core_leakage: float - Maximum allowed core leakage (usually 1e-6 or less)
+    max_boundary_mismatch: float - Maximum allowed density mismatch at MT boundary (default 1e-3)
+    max_core_leakage: float - Maximum allowed core leakage in electrons (default 1e-3)
     """
     check_overlapping_mt = False
     check_reset = False
@@ -161,50 +166,61 @@ def check_rspt_run(h_max: int, max_boundary_mismatch: float, max_core_leakage: f
     l = -1
     h = 0
     density = 0.0
-    with open("out", "rt") as f:
-        for line in f:
-            if "TIME: COUNTN" in line:
-                check_overlapping_mt = False
-            if _NEIGHBOR_TABLE_TRIGGER in line:
-                check_overlapping_mt = True
-                for _ in range(2):
-                    line = next(f)
-            if check_overlapping_mt:
-                t = check_overlapping_muffin_tins(line.strip().split(), t)
-            if "TIME: setene" in line:
-                check_reset = False
-            if "Energy parameters" in line:
-                check_reset = True
-                for _ in range(4):
-                    line = next(f)
-            if check_reset:
-                t, e, l = check_reset_fields(line.strip().split(), t, e, l)
-            if "Lm    m1    m2    m3" in line:
-                check_fourier = False
-            if "Fourier transform parameters" in line:
-                check_fourier = True
-                for _ in range(2):
-                    line = next(f)
-            if check_fourier:
-                check_fourier_arguments(line.strip().split())
-            if "TIME: conden" in line:
-                check_boundary = False
-            if "Charge densities at boundaries" in line:
-                check_boundary = True
-                for _ in range(2):
-                    line = next(f)
-            if check_boundary:
-                t, h, density = check_boundary_densities(
-                    line.strip().split(), t, h, density, h_max, max_boundary_mismatch
-                )
-            if "TIME: CORED" in line:
-                check_core = False
-            if "core states" in line:
-                check_core = True
-            if check_core and "type:" in line:
-                t = int(line.strip().split()[-1])
-            if check_core and "leakage" in line:
-                check_core_leakage(line.strip().split(), t, max_core_leakage)
+    line = ""
+    try:
+        with open("out", "rt") as f:
+            for line in f:
+                if "TIME: COUNTN" in line:
+                    check_overlapping_mt = False
+                if _NEIGHBOR_TABLE_TRIGGER in line:
+                    check_overlapping_mt = True
+                    for _ in range(2):
+                        line = next(f, "")
+                if check_overlapping_mt:
+                    t = check_overlapping_muffin_tins(line.strip().split(), t)
+                if "TIME: setene" in line:
+                    check_reset = False
+                if "Energy parameters" in line:
+                    check_reset = True
+                    for _ in range(4):
+                        line = next(f, "")
+                if check_reset:
+                    t, e, l = check_reset_fields(line.strip().split(), t, e, l)
+                if "Lm    m1    m2    m3" in line:
+                    check_fourier = False
+                if "Fourier transform parameters" in line:
+                    check_fourier = True
+                    for _ in range(2):
+                        line = next(f, "")
+                if check_fourier:
+                    check_fourier_arguments(line.strip().split())
+                if "TIME: conden" in line:
+                    check_boundary = False
+                if "Charge densities at boundaries" in line:
+                    check_boundary = True
+                    for _ in range(2):
+                        line = next(f, "")
+                if check_boundary:
+                    t, h, density = check_boundary_densities(
+                        line.strip().split(),
+                        t,
+                        h,
+                        density,
+                        h_max,
+                        max_boundary_mismatch,
+                    )
+                if "TIME: CORED" in line:
+                    check_core = False
+                if "core states" in line:
+                    check_core = True
+                if check_core and "type:" in line:
+                    t = int(line.strip().split()[-1])
+                if check_core and "leakage" in line:
+                    check_core_leakage(line.strip().split(), t, max_core_leakage)
+    except (ValueError, IndexError) as exc:
+        raise RuntimeError(
+            f"Could not parse the line {line.strip()!r} in 'out' ({exc})"
+        ) from exc
 
 
 def follow_lines(fname: str, proc: subprocess.Popen, poll_interval: float = 0.05):
@@ -262,24 +278,30 @@ def check_early_fail(proc: subprocess.Popen):
     e = 0
     l = -1
     lines = follow_lines("out", proc)
-    for line in lines:
-        if "TIME: COUNTN" in line:
-            check_overlapping_mt = False
-        if _NEIGHBOR_TABLE_TRIGGER in line:
-            check_overlapping_mt = True
-            for _ in range(2):
-                line = next(lines, "")
-        if check_overlapping_mt:
-            t = check_overlapping_muffin_tins(line.strip().split(), t)
+    line = ""
+    try:
+        for line in lines:
+            if "TIME: COUNTN" in line:
+                check_overlapping_mt = False
+            if _NEIGHBOR_TABLE_TRIGGER in line:
+                check_overlapping_mt = True
+                for _ in range(2):
+                    line = next(lines, "")
+            if check_overlapping_mt:
+                t = check_overlapping_muffin_tins(line.strip().split(), t)
 
-        if "TIME: setene" in line:
-            return
-        if "Energy parameters" in line:
-            check_reset = True
-            for _ in range(4):
-                line = next(lines, "")
-        if check_reset:
-            t, e, l = check_reset_fields(line.strip().split(), t, e, l)
+            if "TIME: setene" in line:
+                return
+            if "Energy parameters" in line:
+                check_reset = True
+                for _ in range(4):
+                    line = next(lines, "")
+            if check_reset:
+                t, e, l = check_reset_fields(line.strip().split(), t, e, l)
+    except (ValueError, IndexError) as exc:
+        raise RuntimeError(
+            f"Could not parse the line {line.strip()!r} in 'out' ({exc})"
+        ) from exc
 
 
 def run_rspt(rspt_binary: list[str], run_prefix: list[str], check_rspt: bool, **kwargs):
@@ -294,11 +316,14 @@ def run_rspt(rspt_binary: list[str], run_prefix: list[str], check_rspt: bool, **
     """
     old_handler = signal.getsignal(signal.SIGTERM)
     proc = None
+    received = []
 
     # Forward SIGTERM (e.g. from a batch system hitting its walltime) to RSPt
-    # as SIGINT so it can shut down gracefully.
+    # as SIGINT so it can shut down gracefully, and remember it so that the
+    # driver stops afterwards instead of starting another RSPt run.
     def handler(signum, _):
         signame = signal.Signals(signum).name
+        received.append(signame)
         logger.warning(f"Signal {signame} ({signum}) received; terminating RSPt.")
         if proc is not None:
             proc.send_signal(signal.SIGINT)
@@ -313,8 +338,11 @@ def run_rspt(rspt_binary: list[str], run_prefix: list[str], check_rspt: bool, **
         try:
             check_early_fail(proc)
             returncode = proc.wait()
-        except BaseException:
-            proc.send_signal(signal.SIGINT)
+        except BaseException as exc:
+            # A terminal Ctrl-C already reached RSPt through the process
+            # group; signalling it a second time makes mpirun force-quit.
+            if not isinstance(exc, KeyboardInterrupt):
+                proc.send_signal(signal.SIGINT)
             try:
                 proc.wait(timeout=30)
             except subprocess.TimeoutExpired:
@@ -324,6 +352,8 @@ def run_rspt(rspt_binary: list[str], run_prefix: list[str], check_rspt: bool, **
     finally:
         signal.signal(signal.SIGTERM, old_handler)
 
+    if received:
+        raise RunInterrupted(received[0])
     if returncode:
         raise RuntimeError(
             f"RSPt command {' '.join(run_prefix + rspt_binary)} failed! "

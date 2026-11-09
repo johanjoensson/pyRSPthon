@@ -1,3 +1,4 @@
+import datetime
 import os
 import re
 import stat
@@ -9,13 +10,19 @@ import textwrap
 import pytest
 
 from pyRSPthon.read.sig import read_sig_header
-from pyRSPthon.run.report import fmt_duration, fmt_target, set_style
+from pyRSPthon.run.report import (
+    fmt_duration,
+    fmt_target,
+    set_style,
+    solver_step_line,
+)
+from pyRSPthon.run.rspt import check_rspt_run
 from pyRSPthon.run.runs import (
     init_runs,
     read_convergence,
     read_sigdiff,
+    density_produced,
     runs,
-    solver_converged,
 )
 
 
@@ -44,15 +51,15 @@ def workdir(tmp_path, monkeypatch):
     return tmp_path
 
 
-def run_driver(max_iter=10, fsq_conv=1e-3):
+def run_driver(max_iter=10, fsq_conv=1e-3, max_solver_it=1, save=False):
     return runs(
         ["./fake_rspt.sh"],
         [],
         fsq_conv=fsq_conv,
         e_conv=float("inf"),
         max_iter=max_iter,
-        max_solver_it=1,
-        save=False,
+        max_solver_it=max_solver_it,
+        save=save,
         save_solver_it=False,
         check_rspt=False,
     )
@@ -93,10 +100,145 @@ def test_divergence_guard(workdir):
     assert result["it"] == 1
 
 
-def test_stopruns_aborts(workdir):
+def test_nan_fsq_counts_as_diverged(workdir):
+    (workdir / "fake_rspt.sh").write_text(
+        "#!/bin/bash\nprintf 'x\\nTIME: setene 0.1\\n' > out\n"
+        "echo p > pot; echo e > eparm\n"
+        "echo ' nan 1 -1.0 100.0 0.5' > convergence\n"
+    )
+    result = run_driver()
+    assert result["diverged"] and result["it"] == 1
+
+
+def test_stopruns_stops_with_summary(workdir):
     (workdir / "stopruns").write_text("1")
-    with pytest.raises(SystemExit, match="stopruns"):
-        run_driver()
+    result = run_driver()
+    assert result["status"] == "stopped" and not result["converged"]
+    assert not os.path.exists("convergence")  # rspt never ran
+    assert "STOPPED by abort file 'stopruns'" in (workdir / "runs.info").read_text()
+
+
+def test_cli_stop_file_exits_3(workdir):
+    (workdir / "stop").write_text("")
+    result = run_cli(workdir)
+    assert result.returncode == 3
+    assert "Remove 'stop' before restarting" in result.stdout
+
+
+# Fake RSPt for real axis DMFT: every call is one solver step and stops before
+# the density, except each Nth call (N in dmft_n), which produces a density.
+FAKE_RSPT_DMFT = FAKE_RSPT.replace(
+    "it=$(",
+    """n=$(cat dmft_n)
+c=$(( $(cat dmft_count 2>/dev/null || echo 0) + 1 ))
+echo $c > dmft_count
+echo "sig $c" > sig
+if [ $((c % n)) -ne 0 ]; then
+    printf 'starting\\nTIME: setene 0.1\\n ***main: Stop before density.\\n' > out
+    exit 0
+fi
+it=$(""",
+    1,
+)
+
+
+def use_dmft(workdir, n):
+    script = workdir / "fake_rspt.sh"
+    script.write_text(FAKE_RSPT_DMFT)
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    (workdir / "dmft_n").write_text(str(n))
+
+
+def test_dmft_converges_with_enough_solver_it(workdir):
+    use_dmft(workdir, 3)
+    result = run_driver(max_solver_it=5)
+    assert result["converged"]
+    assert result["it"] == 4  # solver steps do not count as SCF iterations
+    assert int((workdir / "dmft_count").read_text()) == 12
+
+
+def test_dmft_solver_limit_is_not_convergence(workdir):
+    """Regression: with a stale converged 'convergence' file, running out of
+    solver steps used to be reported as CONVERGED."""
+    run_driver()  # DFT run: fsq 1e-4 < 1e-3
+    log_before = (workdir / "runsConvgeLog").read_text()
+    use_dmft(workdir, 3)
+    result = run_driver(max_solver_it=2)
+    assert result["status"] == "solver" and result["solver_exhausted"]
+    assert not result["converged"]
+    assert result["it"] == 4
+    assert (workdir / "runsConvgeLog").read_text() == log_before
+    # solver progress survives for a restart
+    assert (workdir / "sig_last").read_text() == "sig 2\n"
+    assert "SOLVER NOT CONVERGED" in (workdir / "runs.info").read_text()
+    # a rerun continues the same iteration and now gets its density
+    result = run_driver(max_solver_it=2, fsq_conv=1e-30, max_iter=1)
+    assert result["it"] == 5
+
+
+def test_cli_solver_limit_exits_2(workdir):
+    use_dmft(workdir, 3)
+    result = run_cli(workdir, "--max-solver-it", "2")
+    assert result.returncode == 2
+    assert "SOLVER NOT CONVERGED" in result.stdout
+    assert re.search(r"solver 1/2 .*sigdiff not available", result.stdout)
+    assert "solver 2/2" in result.stdout
+
+
+def test_cli_hyphenated_options_only(workdir):
+    use_dmft(workdir, 1)
+    assert run_cli(workdir, "--max-solver-it", "2").returncode == 0
+    result = run_cli(workdir, "--max_solver_it", "2")
+    assert result.returncode == 2 and "unrecognized arguments" in result.stderr
+
+
+def test_savedir_rotation_does_not_nest(workdir):
+    today = datetime.date.today()
+    (workdir / f"outdir-{today}").mkdir()
+    (workdir / f"outdir-{today}-2").mkdir()  # no -1: used to swallow the move
+    run_driver(save=True)
+    assert (workdir / f"outdir-{today}-1").is_dir()
+    assert not (workdir / f"outdir-{today}-2" / f"outdir-{today}").exists()
+    assert (workdir / f"outdir-{today}" / "outdir-1" / "pot").exists()
+
+
+def test_savedir_reused_on_continuation(workdir):
+    today = datetime.date.today()
+    run_driver(max_iter=1, fsq_conv=1e-12, save=True)
+    run_driver(max_iter=1, fsq_conv=1e-12, save=True)
+    assert (workdir / f"outdir-{today}" / "outdir-1").is_dir()
+    assert (workdir / f"outdir-{today}" / "outdir-2").is_dir()
+    assert not (workdir / f"outdir-{today}-1").exists()
+
+
+def test_check_rspt_run_tolerates_truncated_out(workdir):
+    (workdir / "out").write_text(" Energy parameters\n")
+    check_rspt_run(3, 1e-3, 1e-3)  # used to raise StopIteration
+
+
+def test_check_rspt_run_reports_unparsable_line(workdir):
+    (workdir / "out").write_text(
+        " Charge densities at boundaries\nx\ny\n 1 2 abc 0.5 mt\n"
+    )
+    with pytest.raises(RuntimeError, match="Could not parse"):
+        check_rspt_run(3, 1e-3, 1e-3)
+
+
+def test_malformed_convergence_file(workdir):
+    (workdir / "convergence").write_text("garbage\n")
+    with pytest.raises(RuntimeError, match="Could not parse the 'convergence'"):
+        read_convergence()
+
+
+def test_second_run_logs_to_its_own_directory(workdir, tmp_path_factory, monkeypatch):
+    run_driver()
+    other = tmp_path_factory.mktemp("other")
+    for name in ("fake_rspt.sh",):
+        (other / name).write_text((workdir / name).read_text())
+        (other / name).chmod(0o755)
+    monkeypatch.chdir(other)
+    run_driver()
+    assert "CONVERGED" in (other / "runs.info").read_text()
 
 
 def test_failing_rspt_raises(workdir):
@@ -207,20 +349,24 @@ def test_read_sigdiff_missing_or_garbled(tmp_path, monkeypatch):
     assert read_sigdiff() == (0.0, 0.24721384, True, False)  # garbled tail skipped
 
 
-def test_solver_converged_reads_dmft_hist(tmp_path, monkeypatch, caplog):
-    """Regression: sigdiff must come from dmft_hist, not the verbose-gated
-    'sigdiff (mats/real):' line in out (absent without 'verbose Selfenergy',
-    which used to make the debug log report inf)."""
-    import logging
-
+def test_density_produced(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "out").write_text("stuff\n ***main: Stop before density.\n")
-    (tmp_path / "dmft_hist").write_text(DMFT_HIST)
-    with caplog.at_level(logging.DEBUG, logger="pyRSPthon.runs"):
-        assert solver_converged() is False
-    assert "sigdiff  matsubara 0.000e+00 yes    real axis 2.472e-01 no" in caplog.text
+    assert density_produced() is False
     (tmp_path / "out").write_text("no stop line here\n")
-    assert solver_converged() is True
+    assert density_produced() is True
+    (tmp_path / "out").unlink()
+    with pytest.raises(RuntimeError, match="'out'"):
+        density_produced()
+
+
+def test_solver_step_line():
+    set_style(False)
+    text, _ = solver_step_line(3, 99, (0.1, 2.5e-3, False, False), 1e-4, 724)
+    assert text.startswith(" solver 3/99")
+    assert "matsubara 1.000e-01 no" in text and "real 2.500e-03 no" in text
+    assert "(target 1.000e-04)" in text and text.endswith("12m 04s")
+    assert "sigdiff not available" in solver_step_line(1, 2, None, 1e-4, 1)[0]
 
 
 def test_fmt_duration():
@@ -228,6 +374,8 @@ def test_fmt_duration():
     assert fmt_duration(42) == "42s"
     assert fmt_duration(83) == "1m 23s"
     assert fmt_duration(7500) == "2h 05m"
+    assert fmt_duration(59.6) == "1m 00s"
+    assert fmt_duration(9.96) == "10s"
 
 
 def test_fmt_target():
@@ -251,7 +399,7 @@ def run_cli(workdir, *flags):
             "1e-3",
             "-i",
             "10",
-            "--no-check_rspt",
+            "--no-check-rspt",
             *flags,
         ],
         cwd=workdir,
