@@ -6,6 +6,7 @@ All functions draw onto a given matplotlib Axes and never modify the model.
 
 import numpy as np
 
+from pyRSPthon.plot import palette
 from pyRSPthon.plot.palette import CATEGORICAL, COMPOSITE, MARKERS, SPECTRAL_CMAP
 
 # Categorical colors assigned to orbitals in fixed order.
@@ -104,11 +105,18 @@ def plot_composite(ax, model, weights, colors=None, gamma=1.0):
     ax.imshow(img[::-1], extent=_image_extent(model), aspect="auto")
 
 
-def plot_lines(ax, model, color=CATEGORICAL[0], linewidth=1.2, label=None, linestyle="-"):
+def plot_lines(ax, model, color=None, linewidth=1.2, label=None, linestyle="-", style=None):
     """
     Eigenvalue-line plot of a LineBands.
     """
-    lines = ax.plot(model.kpath.kdist, model.bands, color=color, linewidth=linewidth, linestyle=linestyle)
+    plot_kwargs = {"linewidth": linewidth}
+    if style is not None:
+        plot_kwargs.update(style)
+    else:
+        plot_kwargs["color"] = color if color is not None else CATEGORICAL[0]
+        plot_kwargs["linestyle"] = linestyle
+
+    lines = ax.plot(model.kpath.kdist, model.bands, **plot_kwargs)
     if label and lines:
         lines[0].set_label(label)
     return lines
@@ -119,8 +127,6 @@ def plot_fatbands(ax, model, columns=None, labels=None, scale=30.0, colors=None)
     Scatter fatbands on top of the bands: marker area proportional to the
     projection weight. columns picks projection columns (default: all).
     """
-    if colors is None:
-        colors = ORBITAL_COLORS
     proj = model.projections
     if columns is None:
         columns = list(range(proj.weights.shape[-1]))
@@ -135,14 +141,19 @@ def plot_fatbands(ax, model, columns=None, labels=None, scale=30.0, colors=None)
     kd = np.repeat(model.kpath.kdist, nbands)
     energies = model.bands.ravel()
     for i, lab in enumerate(labels):
+        if colors is not None:
+            c = colors[i % len(colors)]
+            m = MARKERS[i % len(MARKERS)]
+            scatter_kw = {"color": c, "marker": m, "edgecolors": "none"}
+        else:
+            scatter_kw = palette.scatter_style(i)
+
         ax.scatter(
             kd,
             energies,
             s=scale * w[..., i].ravel() / wmax,
-            color=colors[i % len(colors)],
-            marker=MARKERS[i % len(MARKERS)],
             label=lab,
             alpha=0.7,
-            edgecolors="none",
+            **scatter_kw,
         )
     ax.legend(loc="upper right", fontsize="small")

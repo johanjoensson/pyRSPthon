@@ -6,6 +6,7 @@ Writes sym/symt.inp and can optionally drive the canonical RSPt setup chain
 """
 
 from argparse import ArgumentParser
+from ..run.binaries import find_rspt_binary
 import os
 import shutil
 import subprocess
@@ -16,21 +17,6 @@ from numpy import array
 
 from pyRSPthon.ase import write_symt
 from pyRSPthon.ase.atoms import symmetrize_atoms
-
-
-def find_rspt_binary(name, bin_dir=None):
-    """
-    Locate an RSPt helper binary: --rspt-bin-dir, then $RSPTHOME/bin, then PATH.
-    """
-    candidates = []
-    if bin_dir:
-        candidates.append(os.path.join(bin_dir, name))
-    if "RSPTHOME" in os.environ:
-        candidates.append(os.path.join(os.environ["RSPTHOME"], "bin", name))
-    for candidate in candidates:
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
-    return shutil.which(name)
 
 
 def parse_moments(moment_args, atoms):

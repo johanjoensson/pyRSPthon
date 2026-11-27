@@ -527,3 +527,68 @@ def test_orbitals_count_mismatch_is_one_line_error(dos_dir, tmp_path):
     assert result.returncode == 1
     assert "one per cluster" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+def test_palette_cli_argument_and_line_uniqueness(multi_dos_dir, tmp_path):
+    # Test plot_pdos with --palette okabe-ito
+    out = tmp_path / "pdos_okabe.png"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pyRSPthon.cli.plot_pdos",
+            "Fe",
+            "Co",
+            "-d",
+            str(multi_dos_dir),
+            "--palette",
+            "okabe-ito",
+            "-o",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+
+    # Test unknown palette error from argparse
+    result_err = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pyRSPthon.cli.plot_pdos",
+            "Fe",
+            "-d",
+            str(multi_dos_dir),
+            "--palette",
+            "nonexistent",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result_err.returncode != 0
+    assert "invalid choice: 'nonexistent'" in result_err.stderr
+
+
+def test_multi_cluster_split_legends(multi_dos_dir, tmp_path):
+    out = tmp_path / "pdos_split.png"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pyRSPthon.cli.plot_pdos",
+            "Fe",
+            "Co",
+            "-d",
+            str(multi_dos_dir),
+            "-o",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+

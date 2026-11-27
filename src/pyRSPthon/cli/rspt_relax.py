@@ -1,0 +1,142 @@
+"""
+Structural relaxation with RSPt: internal positions (deltatau) and/or the
+cell (volume + symmetry-allowed shape), with or without forces.
+"""
+
+import logging
+import subprocess
+import sys
+from argparse import ArgumentParser
+
+import numpy as np
+
+from pyRSPthon.run import report
+from pyRSPthon.relax.engine import RunInterrupted
+from pyRSPthon.run.binaries import resolve_command
+
+
+def add_launcher_args(p):
+    p.add_argument("runcommand", nargs="+", help="RSPt executable, optionally preceded by launcher arguments")
+    p.add_argument("--run-prefix", default="", metavar="CMD", help='Launcher command (ex. "mpirun -n 64")')
+    p.add_argument("-f", "--fsq-conv", type=float, default=1e-9, help="SCF fsq convergence")
+    p.add_argument("-i", "--max-iter", type=int, default=80, help="Max SCF iterations per geometry")
+    p.add_argument("--restart-density", choices=["keep", "reset"], default="reset",
+                   help="reset: reuse pot/eparm with a fresh iteration counter (default); keep: leave the counter (can falsely converge)")
+    p.add_argument("--max-core-leakage", type=float, default=1e-3)
+    p.add_argument("--no-check-rspt", action="store_false", dest="check_rspt")
+
+
+def _scf_kwargs(args):
+    exe, prefix = resolve_command(args.runcommand, args.run_prefix)
+    return dict(
+        rspt_binary=[exe],
+        run_prefix=prefix,
+        fsq_conv=args.fsq_conv,
+        max_iter=args.max_iter,
+        restart_density=args.restart_density,
+        max_core_leakage=args.max_core_leakage,
+        check_rspt=args.check_rspt,
+    )
+
+
+def cmd_info(args):
+    from pyRSPthon.relax.engine import RSPtEngine
+    from pyRSPthon.relax.relax import load_system
+
+    basis, cell, data = load_system(args.directory)
+    engine = RSPtEngine(args.directory, basis)
+    level, reason = engine.forces_supported()
+    print(f"Length scale: {data.length_scale} Bohr")
+    print(f"Internal degrees of freedom per type: {basis.nharm_per_type}")
+    print(f"Rigid-translation zero modes: {len(basis.translation_modes())}")
+    print(f"Allowed cell shape modes: {cell.nshape}")
+    print(f"Forces: {level} ({reason})")
+
+
+def cmd_check_forces(args):
+    from pyRSPthon.relax.check import check_forces
+    from pyRSPthon.relax.engine import RSPtEngine
+    from pyRSPthon.relax.relax import load_system, read_start_coefficients
+
+    basis, cell, _ = load_system(args.directory)
+    engine = RSPtEngine(args.directory, basis, **_scf_kwargs(args))
+    x = read_start_coefficients(args.directory, basis)
+    x = x + args.displace
+    for row in check_forces(engine, x, args.delta):
+        print("dof {dof}: force-gradient {force_gradient:+.6f}  "
+              "finite-difference {fd_gradient:+.6f}  ratio {ratio:.3f}".format(**row))
+
+
+def cmd_run(args):
+    from pyRSPthon.relax.relax import relax
+
+    result = relax(
+        args.directory,
+        positions=not args.cell_only,
+        cell=args.cell or args.cell_only,
+        forces=args.forces,
+        fmax=args.fmax,
+        etol=args.etol,
+        max_steps=args.max_steps,
+        fd_delta=args.fd_delta,
+        cell_box=args.cell_box,
+        max_cell_steps=args.max_cell_steps,
+        mt_radii=args.mt_radii,
+        method=args.method,
+        **_scf_kwargs(args),
+    )
+    print(f"{result['status']}: E = {result['energy']:.8f} Ry after {result['nruns']} RSPt evaluations")
+    print(f"deltatau coefficients: {np.array2string(result['x'], precision=6)}")
+    if args.cell or args.cell_only:
+        print(f"volume parameter v = {result['v']:.6f}, shape = {np.array2string(result['a'], precision=6)}")
+    return 0 if result["converged"] else 2
+
+
+def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("-d", "--directory", default=".")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("info", help="Show allowed degrees of freedom and force support").set_defaults(func=cmd_info)
+
+    p = sub.add_parser("check-forces", help="Compare RSPt forces with finite differences")
+    add_launcher_args(p)
+    p.add_argument("--delta", type=float, default=0.002, help="Finite-difference step (deltatau units)")
+    p.add_argument("--displace", type=float, default=0.0,
+                   help="Offset added to all coefficients before checking (forces vanish at the minimum)")
+    p.set_defaults(func=cmd_check_forces)
+
+    p = sub.add_parser("run", help="Relax the structure")
+    add_launcher_args(p)
+    p.add_argument("--cell", action="store_true", help="Also relax volume and symmetry-allowed shape")
+    p.add_argument("--cell-only", action="store_true", help="Relax only the cell")
+    p.add_argument("--forces", choices=["auto", "on", "off"], default="auto")
+    p.add_argument("--fmax", type=float, default=1e-3, help="Force convergence (Ry/Bohr)")
+    p.add_argument("--etol", type=float, default=1e-7, help="Energy tolerance (Ry)")
+    p.add_argument("--max-steps", type=int, default=30)
+    p.add_argument("--cell-box", type=float, default=0.02, help="Initial trust box of the cell search (log-volume / strain units)")
+    p.add_argument("--max-cell-steps", type=int, default=8)
+    p.add_argument("--fd-delta", type=float, default=0.002)
+    p.add_argument("--method", choices=["auto", "nelder-mead"], default="auto",
+                   help="nelder-mead: derivative-free, energy-only optimiser for the positions")
+    p.add_argument("--mt-radii", choices=["keep", "fixed"], default="keep",
+                   help="fixed: make the muffin-tin radii absolute so they do not follow the volume")
+    p.set_defaults(func=cmd_run)
+
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    try:
+        code = args.func(args) or 0
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError, RunInterrupted) as err:
+        message = f"Error: {err}"
+        if report.detect_style(sys.stderr):
+            message = report.colorize(message, "red")
+        print(message, file=sys.stderr)
+        sys.exit(1)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

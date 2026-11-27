@@ -1,6 +1,7 @@
 from argparse import ArgumentParser, ArgumentDefaultsHelpFormatter
 
 from pyRSPthon.cli._common import add_plot_arguments, cli_main, finish_plots
+from pyRSPthon.plot import palette
 from pyRSPthon.read import extract_dos
 
 
@@ -11,8 +12,9 @@ def run(args):
     _ = plt.figure()
     plt.fill_between(dos.w, dos.sum, alpha=0.2, color="tab:gray", label="Total")
     if dos.up is not None:
-        plt.plot(dos.w, dos.up, label=r"$\uparrow$")
-        plt.plot(dos.w, dos.down, "--", label=r"$\downarrow$")
+        gs = palette.grouped_styles([[r"$\uparrow$", r"$\downarrow$"]])
+        plt.plot(dos.w, dos.up, label=r"$\uparrow$", **gs.styles[0][0])
+        plt.plot(dos.w, dos.down, label=r"$\downarrow$", **gs.styles[0][1])
     plt.title("Density of states")
     plt.xlabel(r"E - E$_F$")
     plt.ylabel(r"DOS")
@@ -22,7 +24,8 @@ def run(args):
             continue
         _ = plt.figure()
         plt.fill_between(dos.w, dos.sum, alpha=0.2, color="tab:gray", label="Total")
-        plt.plot(dos.w, data[:, 2], label=rf"{name}$_z$")
+        st = palette.line_style(0)
+        plt.plot(dos.w, data[:, 2], label=rf"{name}$_z$", **st)
         plt.title("Density of states")
         plt.xlabel(r"E - E$_F$")
         plt.ylabel(r"DOS")

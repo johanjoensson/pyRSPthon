@@ -92,3 +92,70 @@ def validate_against_spglib(atoms, group: SymcofGroup, symprec=1e-5):
         "weeded_ops": sorted(spglib_set - symcof_set),
         "extra_ops": sorted(symcof_set - spglib_set),
     }
+
+
+SymcofSite = namedtuple("SymcofSite", ["tau", "euler", "inversion"])
+SymcofType = namedtuple("SymcofType", ["sites", "harmonics"])
+
+
+def read_symcof_types(fname="symcof"):
+    """
+    Read the per-type blocks of a symcof file (sites, Euler angles and
+    harmonics), the part read_symcof skips.
+
+    Returns:
+    ========
+    list (one entry per type) of SymcofType with
+      sites: list of SymcofSite(tau (3,) cartesian in units of the length
+             scale, euler (3,) angles (alpha, beta, gamma), inversion bool)
+      harmonics: list of (l, [(m, complex c)]) in file order
+    """
+    with open(fname, "rt") as f:
+        lines = f.read().splitlines()
+
+    pos = 0
+    ngrp = int(lines[1].split()[0])
+    pos = 2 + 1 + 4 * ngrp  # (2i6), header, format, 4 lines per element
+    while "types, nthdim" not in lines[pos]:
+        pos += 1
+    ntype = int(lines[pos].split()[0])
+    pos += 1
+    while not lines[pos].lstrip().startswith("Harmonics for type"):
+        pos += 1
+
+    types = []
+    for _ in range(ntype):
+        pos += 1  # "Harmonics for type n"
+        nsites = int(lines[pos].split()[0])
+        pos += 1
+        sites = []
+        for _ in range(nsites):
+            tau = [float(x) for x in lines[pos].split()[:3]]
+            fields = lines[pos + 1].split()
+            euler = [float(x) for x in fields[:3]]
+            inversion = int(fields[3]) < 0
+            sites.append(SymcofSite(np.array(tau), np.array(euler), inversion))
+            pos += 2
+        nharm = int(lines[pos].split()[0])
+        pos += 1
+        harmonics = []
+        for _ in range(nharm):
+            l = int(lines[pos].split()[0])
+            ncomp = int(lines[pos + 1].split()[0])
+            pos += 2
+            comps = []
+            for _ in range(ncomp):
+                fields = lines[pos].split()
+                comps.append(
+                    (int(fields[0]), complex(float(fields[1]), float(fields[2])))
+                )
+                pos += 1
+            harmonics.append((l, comps))
+        types.append(SymcofType(sites=sites, harmonics=harmonics))
+        while pos < len(lines) and not lines[pos].lstrip().startswith(
+            "Harmonics for type"
+        ):
+            if lines[pos].startswith("#"):
+                break
+            pos += 1
+    return types

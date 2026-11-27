@@ -147,8 +147,7 @@ def run(args):
                 bp.plot_lines(
                     ax,
                     m,
-                    color=palette.color(i),
-                    linestyle=palette.linestyle(i),
+                    style=palette.line_style(i),
                     label=d if compare else None,
                 )
             if compare:

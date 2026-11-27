@@ -32,7 +32,12 @@ class RSPtData:
     ntype: int | None = None
     fullrel: bool | None = None
     spinpol: bool | None = None
+    length_scale: float | None = None  # rbleng (Bohr), the "LABEL" value
     types: list = field(default_factory=list)
+
+    def prnt_flag(self, n):
+        """prnt(n) (1-based) as bool; False when the flag string is absent."""
+        return len(self.prnt) >= n and self.prnt[n - 1] == "t"
 
     @property
     def spin_average(self):
@@ -53,6 +58,14 @@ def read_data(fname="data"):
         s = line.strip()
         if len(s) >= 40 and set(s) <= {"t", "f"}:
             data.prnt = s
+            break
+
+    for j, line in enumerate(lines[:12]):
+        if line.strip() == "LABEL" and j + 2 < len(lines):
+            try:
+                data.length_scale = float(lines[j + 2].split()[0])
+            except (IndexError, ValueError):
+                pass
             break
 
     i = 0
@@ -99,3 +112,30 @@ def read_data(fname="data"):
     if data.ntype is None and data.types:
         data.ntype = len(data.types)
     return data
+
+
+def read_mt_radii(fname="out", both=False):
+    """
+    Effective muffin-tin radii (Bohr) per type from the "Muffin tin energies"
+    table of an RSPt `out` file (columns type, smt, nmt, sws, nws).
+    Returns a list ordered by type number (with both=True of (smt, sws) pairs); raises RuntimeError when the
+    table is absent (no RSPt run in this directory yet).
+    """
+    radii = {}
+    waiting = False
+    with open(fname, "rt") as f:
+        for line in f:
+            tokens = line.split()
+            if tokens[:3] == ["type", "smt", "nmt"]:
+                waiting = True
+            elif waiting and len(tokens) == 5:
+                try:
+                    radii[int(tokens[0])] = (
+                        (float(tokens[1]), float(tokens[3])) if both else float(tokens[1])
+                    )
+                except ValueError:
+                    pass
+                waiting = False
+    if not radii:
+        raise RuntimeError(f"No muffin tin radii found in {fname}; run RSPt first")
+    return [radii[k] for k in sorted(radii)]

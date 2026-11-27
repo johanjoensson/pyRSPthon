@@ -7,8 +7,7 @@ from argparse import (
 )
 from pyRSPthon.run import runs
 from pyRSPthon.run import report
-import shlex
-import shutil
+from pyRSPthon.run.binaries import resolve_command
 import sys
 
 
@@ -48,26 +47,7 @@ def _positive_int(text: str) -> int:
 
 
 def run(runcommand: list[str], run_prefix: str, **kwargs):
-    try:
-        run_array = [val for part in runcommand for val in shlex.split(part)]
-        prefix_parts = shlex.split(run_prefix)
-    except ValueError as err:
-        raise RuntimeError(f"Could not parse the command line: {err}") from err
-    if not run_array:
-        raise RuntimeError("No RSPt executable given.")
-    rspt_executable = shutil.which(run_array[-1])
-    if rspt_executable is None:
-        raise RuntimeError(
-            f"Could not find the RSPt executable {run_array[-1]!r} on PATH."
-        )
-    prefix_array = prefix_parts + run_array[:-1]
-    if prefix_array:
-        launcher = shutil.which(prefix_array[0])
-        if launcher is None:
-            raise RuntimeError(
-                f"Could not find the launcher {prefix_array[0]!r} on PATH."
-            )
-        prefix_array[0] = launcher
+    rspt_executable, prefix_array = resolve_command(runcommand, run_prefix)
     return runs([rspt_executable], prefix_array, **kwargs)
 
 

@@ -9,6 +9,7 @@ import matplotlib
 from pyRSPthon.read import extract_dos, extract_pdos, green
 from pyRSPthon.read import read as read_dat
 from pyRSPthon.orbitals import OrbitalSelectionError
+from pyRSPthon.plot import palette
 from pyRSPthon.units import RY_TO_EV
 
 
@@ -43,6 +44,12 @@ def add_plot_arguments(parser, cluster=False, multiple_clusters=False):
     
     fmt_group = parser.add_argument_group("Plot Formatting Options")
     fmt_group.add_argument(
+        "--palette",
+        choices=list(palette.PALETTES),
+        default=palette.DEFAULT,
+        help=f"Color palette for plotting (default: {palette.DEFAULT}).",
+    )
+    fmt_group.add_argument(
         "--figsize",
         nargs=2,
         type=float,
@@ -60,9 +67,14 @@ def apply_plot_style(args):
     """
     Apply the shared style options. Must run before pyplot figures are made.
     """
+    if getattr(args, "palette", None) is not None:
+        palette.use(args.palette)
+
     if args.output is not None:
         matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+
+    plt.rcParams["axes.prop_cycle"] = palette.prop_cycler()
 
     if args.figsize is not None:
         plt.rcParams["figure.figsize"] = args.figsize

@@ -47,6 +47,16 @@ Requires Python >= 3.10.
 | `plot_dat` | Plot DMFT real/imag datasets (`real-*.dat`, `imag-*.dat`, hybridization, self-energies, ...) |
 | `rspt_structure` | Convert any ASE-readable structure (CIF, POSCAR, ...) to `sym/symt.inp`, optionally driving `symt -all` + `stick` to a runnable calculation directory |
 | `rspt_kpts` | Generate k-point meshes (`spts`) and band paths (`spts.band`) — a non-interactive replacement for `cub`/`kpath` |
+| `rspt_relax` | Structural relaxation: symmetry-allowed internal positions (via `deltatau`, with RSPt forces or energy-only) and/or cell (volume + shape, energy-only). Subcommands `info`, `check-forces`, `run` |
+
+`rspt_relax` notes: use `--restart-density reset` (restarting from the previous
+density with `keep` can falsely converge in 2-3 iterations on a wrong state);
+run `rspt_relax check-forces` on a new system before trusting forces (they are
+refused for fully relativistic, spin-polarised and DFT+U/DMFT runs); RSPt forces are noisy at
+the ~1e-3 Ry/Bohr level, so use `--fmax` accordingly. Every evaluation is
+cached in `relax/evaluations.json`, so an interrupted run resumes for free. The
+muffin-tin radii are kept (`--mt-radii keep`); a cell change makes `v`-type radii
+follow the volume, `--mt-radii fixed` makes them absolute (backups `*.orig`). `--method nelder-mead` relaxes the positions derivative-free (energy-only, robust against noisy gradients, more SCFs). The reference cell is stored in `relax/reference.json` so cell runs restart correctly. An ASE calculator is available as `pyRSPthon.ase.calculator.RSPt`.
 
 All plot tools accept `--output FILE` for non-interactive figure export and
 `-d DIR` to point at a calculation directory.
