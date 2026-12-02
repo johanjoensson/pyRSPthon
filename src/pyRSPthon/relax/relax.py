@@ -20,6 +20,7 @@ from .harmonics import DisplacementBasis
 from .outputs import write_outputs
 from .optimize import (
     OptResult,
+    StartFailed,
     bfgs_trust,
     fd_gradient,
     line_minimum,
@@ -31,6 +32,7 @@ from .constraints import (
     needs_reference,
     parse_atom_specs,
     parse_cell_specs,
+    specs_from_ase,
 )
 from .geometry import reference_sites
 from .strain import CellParameters
@@ -97,10 +99,11 @@ def _setup_log(directory):
     return root, handler
 
 
-def load_reference(directory, basis, cellp, symt="sym/symt.inp"):
+def load_reference(directory, basis, cellp, symt="sym/symt.inp", with_atoms=False):
     """
     (sites, ref_cell) from the reference structure: the symt.inp atom of
     every symcof site and the reference lattice vectors (rows, Angstrom).
+    With with_atoms=True: (sites, ref_cell, reference Atoms).
     """
     from ..ase.atoms import read_symt
 
@@ -121,12 +124,18 @@ def load_reference(directory, basis, cellp, symt="sym/symt.inp"):
             f"{symt} is not in the cartesian frame of symcof ({err}); cartesian/lattice "
             "constraints and atom numbers need it to be - use type:N instead"
         ) from None
+    if with_atoms:
+        return sites, ref_cell, reference
     return sites, ref_cell
 
 
-def setup_constraints(directory, basis, cellp, fix_atoms=(), fix_cell=()):
-    """Build the Constraints (reading sym/symt.inp only when needed)."""
-    atom_specs = parse_atom_specs(fix_atoms)
+def setup_constraints(directory, basis, cellp, fix_atoms=(), fix_cell=(), ase_constraints=()):
+    """
+    Build the Constraints (reading sym/symt.inp only when needed).
+    ase_constraints: FixAtoms/FixCartesian/FixScaled on the atom indices of
+    sym/symt.inp (0-based, as in ASE), combined with the string specs.
+    """
+    atom_specs = parse_atom_specs(fix_atoms) + specs_from_ase(ase_constraints)
     cell_specs = parse_cell_specs(fix_cell)
     sites = ref_cell = None
     if needs_reference(atom_specs, cell_specs):
@@ -134,13 +143,20 @@ def setup_constraints(directory, basis, cellp, fix_atoms=(), fix_cell=()):
     return build_constraints(basis, cellp, atom_specs, cell_specs, sites, ref_cell)
 
 
+ASE_OPTIMIZERS = {"ase-bfgs": "BFGS", "ase-fire": "FIRE"}
+METHODS = ("auto", "trust-bfgs", "nelder-mead") + tuple(ASE_OPTIMIZERS)
+
+
 def _relax_internal(
     engine, x0, v, a, use_forces, fmax, etol, max_steps, fd_delta, radius, curvature,
-    method="auto", Q=None,
+    method="auto", Q=None, ase_setup=None,
 ):
     """
     Relax the deltatau coefficients at fixed cell, within x = x0 + Q z
     (Q: orthonormal columns spanning the free coefficients; all when None).
+    method: "auto"/"trust-bfgs" (bfgs_trust, or Brent for one energy-only
+    dof), "nelder-mead", or an ASE optimiser ("ase-bfgs", "ase-fire", which
+    need `ase_setup` from relax()).
     Returns OptResult with the full coefficients.
     """
     basis = engine.basis
@@ -154,8 +170,12 @@ def _relax_internal(
     if ndof_eff == 0:
         ev = engine.evaluate(x0, v, a)
         if not ev.ok:
-            raise RuntimeError(f"Evaluation failed ({ev.status})")
+            raise StartFailed(f"Evaluation failed ({ev.status})")
         return OptResult(x0.copy(), ev.energy, True, 0)
+    if method in ASE_OPTIMIZERS:
+        return _relax_internal_ase(
+            ase_setup, method, x0, v, a, fmax, max_steps, radius, Q
+        )
     scale_min = float(np.min(basis.force_scale()))
     gtol = fmax * scale_min
 
@@ -205,11 +225,101 @@ def _relax_internal(
     return _to_full(res, full)
 
 
+def _relax_internal_ase(setup, method, x0, v, a, fmax, max_steps, radius, Q):
+    """
+    Relax the positions at fixed cell (v, a) with an ASE optimiser on Atoms
+    kept in the allowed space by RSPtConstraint. fmax (Ry/Bohr) is passed to
+    ASE as the max per-atom cartesian force in eV/Angstrom. A failed SCF ends
+    the run (ASE has no recovery): the last good geometry is returned as not
+    converged.
+    """
+    import ase.optimize
+    from ase.units import Bohr, Ry
+
+    from ..ase.constraint import RSPtConstraint
+    from .geometry import atoms_at
+
+    calc, reference, sites = setup["calc"], setup["reference"], setup["sites"]
+    basis, cellp = calc.basis, calc.cell_params
+    a = np.asarray(a, float)
+    atoms = atoms_at(reference, sites, basis, cellp, x0, v, a)
+    atoms.info = {}
+    atoms.set_constraint(RSPtConstraint(
+        reference, sites, basis, cellp, Q=Q, x0=x0,
+        p0=np.concatenate([[v], a]), adjust_cell=False,
+    ))
+    atoms.calc = calc
+    # largest atomic move allowed per step: the trust radius of bfgs_trust
+    # (5 * radius, in coefficients) converted to Angstrom
+    unit = np.max(np.linalg.norm(basis.B.reshape(-1, 3, basis.ndof), axis=1))
+    ratio = cellp.length_scale(v) / cellp.length_scale0
+    kwargs = dict(logfile=os.path.join(calc.engine.relax_dir, "ase.log"),
+                  trajectory=os.path.join(calc.engine.relax_dir, "ase.traj"),
+                  append_trajectory=True)  # nested cell search: one file
+    if method == "ase-bfgs":
+        kwargs["maxstep"] = max(5 * radius * unit * Bohr * ratio, 1e-3)
+    opt = getattr(ase.optimize, ASE_OPTIMIZERS[method])(atoms, **kwargs)
+    history = []
+
+    def record():
+        x, _, _ = calc._parameters(atoms)
+        history.append((x, atoms.get_potential_energy() / Ry))
+
+    try:
+        # recorded here: ASE skips the initial observer call when it appends
+        # to a non-empty trajectory
+        record()
+    except RuntimeError as err:
+        opt.close()
+        raise StartFailed(f"The starting point could not be evaluated ({err})") from None
+    opt.attach(record)
+    try:
+        converged = bool(opt.run(fmax=fmax * Ry / Bohr, steps=max_steps))
+    except RuntimeError as err:
+        logger.warning(
+            f"{err}; stopping {ASE_OPTIMIZERS[method]} at the last good geometry "
+            "(rerun with --method trust-bfgs, which recovers from failed SCFs)"
+        )
+        x, e = history[-1]
+        return OptResult(x, e, False, len(history) - 1, None, history, failed=True)
+    finally:
+        opt.close()
+    x, _, _ = calc._parameters(atoms)
+    return OptResult(x, atoms.get_potential_energy() / Ry, converged, opt.nsteps, None, history)
+
+
 def _to_full(res, full):
     """OptResult in reduced coordinates -> full deltatau coefficients."""
     res.x = full(res.x)
     res.history = [(full(z), e) for z, e in res.history]
     return res
+
+
+def _choose_method(method, use_forces, directory, basis, cellp, engine, fd_delta):
+    """Resolve "auto" and set up the ASE calculator for the ASE methods."""
+    if method == "auto":
+        if not use_forces:
+            return "trust-bfgs", None
+        method = "ase-bfgs"
+        explicit = False
+    else:
+        explicit = True
+    if method not in ASE_OPTIMIZERS:
+        return method, None
+    from ..ase.calculator import RSPt
+
+    try:
+        sites, _, reference = load_reference(directory, basis, cellp, with_atoms=True)
+    except ValueError as err:
+        if explicit:
+            raise ValueError(f"{method} needs the reference structure: {err}") from None
+        logger.info(f"ASE optimiser not used ({err}); using trust-bfgs")
+        return "trust-bfgs", None
+    calc = RSPt(directory, reference=reference, engine=engine,
+                forces="on" if use_forces else "fd", fd_delta=fd_delta)
+    if not use_forces:
+        logger.info(f"{method}: finite-difference forces (2 SCFs per coefficient)")
+    return method, dict(calc=calc, reference=reference, sites=sites)
 
 
 def relax(
@@ -235,6 +345,7 @@ def relax(
     method="auto",
     fix_atoms=(),
     fix_cell=(),
+    ase_constraints=(),
     **runs_kwargs,
 ):
     """
@@ -249,14 +360,26 @@ def relax(
     etol: accept steps whose energy change is below this (Ry)
     fd_delta: finite-difference step in deltatau coefficients (energy-only)
     cell_box, cell_tol: trust box and tolerance of the cell search
-    method: optimiser of the internal coordinates: "auto" (forces + BFGS, or
-        finite-difference BFGS / line search when energy-only) or
-        "nelder-mead" (derivative-free, energy-only: forces are not used;
-        robust against noisy gradients, costs more SCFs)
+    method: optimiser of the internal coordinates:
+        "auto": with forces "ase-bfgs" (needs sym/symt.inp, else
+            "trust-bfgs"); energy-only: finite-difference "trust-bfgs" or a
+            line search for a single dof
+        "ase-bfgs" / "ase-fire": ASE optimiser on Atoms constrained to the
+            symcof-allowed space; fmax is then the max per-atom force. A
+            failed SCF stops the run (no recovery); energy-only it uses
+            finite-difference forces (2 SCFs per free coefficient per step)
+        "trust-bfgs": trust-region BFGS that rejects bad steps and recovers
+            from failed SCFs; fmax is the max gradient per coefficient
+        "nelder-mead": derivative-free, energy-only (forces are not used;
+            robust against noisy gradients, costs more SCFs)
     fix_atoms: atom constraints, e.g. ["1", "3:z", "type:2:xy"] (see
         relax.constraints); fixed coordinates keep their starting values and
         constraints propagate to symmetry-equivalent atoms
     fix_cell: cell constraints among "volume", "shape", "a", "b", "c"
+    ase_constraints: ASE FixAtoms / FixCartesian / FixScaled (or a list of
+        them) on the atoms of sym/symt.inp (0-based ASE indices; needs
+        symt.inp), combined with fix_atoms and propagated to
+        symmetry-equivalent atoms in the same way
     mt_radii: "keep" (radii of 'v' type scale with the volume) or "fixed"
         (convert the radii of the last RSPt run in `out` to absolute values
         in `data` and `dataForm`, backups are kept as *.orig)
@@ -268,8 +391,8 @@ def relax(
     """
     if forces not in ("auto", "on", "off"):
         raise ValueError("forces must be auto, on or off")
-    if method not in ("auto", "nelder-mead"):
-        raise ValueError("method must be auto or nelder-mead")
+    if method not in METHODS:
+        raise ValueError(f"method must be one of {', '.join(METHODS)}")
     if mt_radii not in ("keep", "fixed"):
         raise ValueError("mt_radii must be keep or fixed")
     if not positions and not cell:
@@ -284,13 +407,16 @@ def relax(
                 n = fix_mt_radii(radii, [p[1] for p in pairs])
             logger.info(f"MT radii fixed to {radii} Bohr ({n} table rows changed)")
         basis, cellp, data = load_system(directory)
-        if fix_atoms and not positions:
+        if ase_constraints is None:
+            ase_constraints = ()
+        if (fix_atoms or ase_constraints) and not positions:
             logger.warning("Atom constraints ignored: positions are not relaxed")
         if fix_cell and not cell:
             logger.warning("Cell constraints ignored: the cell is not relaxed")
         cons = setup_constraints(
             directory, basis, cellp,
             fix_atoms if positions else (), fix_cell if cell else (),
+            ase_constraints if positions else (),
         )
         for line in cons.describe(basis):
             logger.info(f"Constraint: {line}")
@@ -333,10 +459,15 @@ def relax(
                 if level == "unverified":
                     logger.warning(f"Using forces although {reason}")
                 use_forces = True
+        ase_setup = None
+        if positions:
+            method, ase_setup = _choose_method(
+                method, use_forces, directory, basis, cellp, engine, fd_delta
+            )
         logger.info(
             f"Relaxation: positions={positions} (ndof {basis.ndof}, free {cons.nfree}), "
             f"cell={cell} (shape modes {cellp.nshape}, free {cons.nfree_cell}), "
-            f"forces={use_forces}"
+            f"forces={use_forces}, method={method}"
         )
         if cell:
             logger.warning(
@@ -350,13 +481,20 @@ def relax(
         def inner(p):
             vv, aa = p[0], p[1:]
             if positions:
-                res = _relax_internal(
-                    engine, state["x"], vv, aa, use_forces, fmax, etol,
-                    max_steps, fd_delta, radius, curvature, method, cons.Q,
-                )
+                try:
+                    res = _relax_internal(
+                        engine, state["x"], vv, aa, use_forces, fmax, etol,
+                        max_steps, fd_delta, radius, curvature, method, cons.Q, ase_setup,
+                    )
+                except StartFailed as err:
+                    logger.warning(f"Cell point v={vv:.5f} skipped: {err}")
+                    return None
+                state["x"] = res.x
+                if res.failed:  # not relaxed: its energy must not enter the cell fit
+                    logger.warning(f"Cell point v={vv:.5f} skipped: internal relaxation failed")
+                    return None
                 if not res.converged:
                     logger.warning(f"Internal relaxation not converged at v={vv:.5f}")
-                state["x"] = res.x
                 return res.energy
             ev = engine.evaluate(state["x"], vv, aa)
             return ev.energy if ev.ok else None
@@ -375,7 +513,7 @@ def relax(
         else:
             res = _relax_internal(
                 engine, x, v, a, use_forces, fmax, etol, max_steps, fd_delta,
-                radius, curvature, method, cons.Q,
+                radius, curvature, method, cons.Q, ase_setup,
             )
             x, energy, converged = res.x, res.energy, res.converged
         engine.apply(x, v, a)

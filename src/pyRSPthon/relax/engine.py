@@ -257,11 +257,22 @@ class RSPtEngine:
             )
             self._apply_cell(v, a)
 
+    @staticmethod
+    def _cell_key(v, a):
+        return (round(float(v), 14), tuple(round(float(t), 14) for t in a))
+
+    def assume_cell(self, v=0.0, a=None):
+        """Record that the files already describe the cell (v, a), so that
+        evaluating there does not rewrite length_scale/strain_matrix/data."""
+        if a is None:
+            a = np.zeros(self.cell.nshape if self.cell is not None else 0)
+        self._cell_state = self._cell_key(v, a)
+
     def _apply_cell(self, v, a):
         """Rewrite length_scale / strain_matrix and regenerate data."""
         if self.cell is None:
             return
-        state = (round(float(v), 14), tuple(round(float(t), 14) for t in a))
+        state = self._cell_key(v, a)
         if state == self._cell_state:
             return
         write_length_scale(self.cell.length_scale(v))

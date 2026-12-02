@@ -13,6 +13,10 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 
+class StartFailed(RuntimeError):
+    """The starting point of an optimisation could not be evaluated."""
+
+
 @dataclass
 class OptResult:
     x: np.ndarray
@@ -21,6 +25,7 @@ class OptResult:
     steps: int
     gradient: np.ndarray | None = None
     history: list = field(default_factory=list)  # (x, energy) of accepted points
+    failed: bool = False  # stopped by a failed evaluation (energy is not a minimum)
 
 
 def bfgs_trust(
@@ -49,7 +54,7 @@ def bfgs_trust(
     x = np.asarray(x0, float).copy()
     res = fun_and_grad(x)
     if res is None:
-        raise RuntimeError("The starting point could not be evaluated")
+        raise StartFailed("The starting point could not be evaluated")
     e, g = res[0], proj(np.asarray(res[1], float))
     n = x.size
     hess = np.eye(n) * curvature
@@ -127,7 +132,7 @@ def nelder_mead(energy, x0, step, xtol, ftol, max_evals=300, project=None):
     x0 = np.asarray(x0, float)
     e0 = energy(x0)
     if e0 is None:
-        raise RuntimeError("The starting point could not be evaluated")
+        raise StartFailed("The starting point could not be evaluated")
     if project is None:
         Q = np.eye(x0.size)
     else:
@@ -192,7 +197,7 @@ def line_minimum(energy, x0, delta, xtol, max_steps=20, max_move=0.1):
     x0 = float(x0)
     e0 = energy(x0)
     if e0 is None:
-        raise RuntimeError("The starting point could not be evaluated")
+        raise StartFailed("The starting point could not be evaluated")
     valid = {x0: e0}
 
     def fun(x):
@@ -320,7 +325,7 @@ def quadratic_cell_search(
 
     e = sample(p)
     if e is None:
-        raise RuntimeError("The starting point could not be evaluated")
+        raise StartFailed("The starting point could not be evaluated")
     converged = False
     it = 0
     for it in range(1, max_iter + 1):

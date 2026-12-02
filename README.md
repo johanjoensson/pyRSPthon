@@ -56,7 +56,26 @@ refused for fully relativistic, spin-polarised and DFT+U/DMFT runs); RSPt forces
 the ~1e-3 Ry/Bohr level, so use `--fmax` accordingly. Every evaluation is
 cached in `relax/evaluations.json`, so an interrupted run resumes for free. The
 muffin-tin radii are kept (`--mt-radii keep`); a cell change makes `v`-type radii
-follow the volume, `--mt-radii fixed` makes them absolute (backups `*.orig`). `--method nelder-mead` relaxes the positions derivative-free (energy-only, robust against noisy gradients, more SCFs). The reference cell is stored in `relax/reference.json` so cell runs restart correctly. An ASE calculator is available as `pyRSPthon.ase.calculator.RSPt`.
+follow the volume, `--mt-radii fixed` makes them absolute (backups `*.orig`). The reference cell is stored in `relax/reference.json` so cell runs restart correctly.
+
+Position optimisers (`--method`): with RSPt forces the default (`auto`) is ASE's
+BFGS (`ase-bfgs`; `ase-fire` also available) on Atoms kept in the symcof-allowed
+space; `--fmax` (Ry/Bohr) is then the largest per-atom cartesian force, and a
+failed SCF stops the run at the last good geometry. This needs `sym/symt.inp` in
+the cartesian frame of `symcof`, otherwise `auto` falls back to `trust-bfgs`: a
+trust-region BFGS that rejects bad steps and recovers from failed SCFs (`--fmax`
+per deltatau coefficient). Energy-only runs use finite-difference `trust-bfgs`;
+`--method nelder-mead` is derivative-free (robust against noisy gradients, more SCFs).
+Logs and trajectory of the ASE optimisers are in `relax/ase.log` and `relax/ase.traj`.
+
+An ASE calculator is available as `pyRSPthon.ase.calculator.RSPt` (`forces="fd"`
+gives finite-difference forces where RSPt forces are refused). Attach
+`calc.constraint(atoms, fix_atoms=..., ase_constraints=[FixAtoms(...), ...])`
+(an `RSPtConstraint`) to use any ASE optimiser: it projects onto the intersection
+of the symcof symmetry and the constraints. `relax(..., ase_constraints=[FixAtoms([0]),
+FixCartesian(2, mask=(False, False, True))])` takes the same ASE objects (0-based
+indices of `sym/symt.inp`) alongside the `fix_atoms` strings. ASE's own `FixSymmetry` must not be
+used: spglib can find a larger group than symcof.
 
 Degrees of freedom can be frozen with `--fix` and `--fix-cell` (both repeatable, values keep
 their starting values):

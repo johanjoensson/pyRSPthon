@@ -144,8 +144,13 @@ def main():
     p.add_argument("--cell-box", type=float, default=0.02, help="Initial trust box of the cell search (log-volume / strain units)")
     p.add_argument("--max-cell-steps", type=int, default=8)
     p.add_argument("--fd-delta", type=float, default=0.002)
-    p.add_argument("--method", choices=["auto", "nelder-mead"], default="auto",
-                   help="nelder-mead: derivative-free, energy-only optimiser for the positions")
+    p.add_argument("--method", choices=["auto", "ase-bfgs", "ase-fire", "trust-bfgs", "nelder-mead"],
+                   default="auto",
+                   help="Optimiser of the positions. auto: ase-bfgs with forces (trust-bfgs without "
+                        "sym/symt.inp), finite-difference trust-bfgs energy-only. ase-*: ASE optimiser, "
+                        "--fmax is the max per-atom force, a failed SCF stops the run. trust-bfgs: "
+                        "rejects bad steps and recovers from failed SCFs, --fmax per coefficient. "
+                        "nelder-mead: derivative-free, energy-only")
     p.add_argument("--mt-radii", choices=["keep", "fixed"], default="keep",
                    help="fixed: make the muffin-tin radii absolute so they do not follow the volume")
     add_constraint_args(p)

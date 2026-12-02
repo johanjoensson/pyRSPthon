@@ -54,3 +54,19 @@ def atoms_at(reference, sites, basis, cell_params, x, v=0.0, a=()):
     pos[sites] += u
     atoms.set_positions(pos)
     return atoms
+
+
+def forces_from_gradient(basis, sites, natoms, gradient, length_ratio=1.0):
+    """
+    Cartesian forces (natoms, 3; eV/Angstrom) for an energy gradient w.r.t.
+    the deltatau coefficients (Ry per unit coefficient). A unit coefficient
+    moves the sites by B * length_ratio Bohr (length_ratio = L(v)/L0), so
+    F = -pinv(B * length_ratio)^T g. basis.gradient(forces_h) is expressed
+    in the reference metric: use length_ratio=1 for it.
+    """
+    from ase.units import Ry
+
+    f_sites = -np.linalg.pinv(basis.B).T @ np.asarray(gradient, float) / length_ratio
+    forces = np.zeros((natoms, 3))
+    forces[sites] = f_sites.reshape(-1, 3) * Ry / Bohr
+    return forces

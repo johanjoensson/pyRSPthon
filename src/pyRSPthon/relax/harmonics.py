@@ -210,16 +210,17 @@ class DisplacementBasis:
         matching the cartesian `reference` positions (same units),
         modulo lattice vectors if `cell` is given.
         """
+        from ase.geometry import find_mic
+
         pos = np.asarray(positions, float)
         ref = np.asarray(reference, float)
         out = []
         for r in ref:
             d = pos - r
             if cell is not None:
-                frac = d @ np.linalg.inv(cell)
-                frac -= np.rint(frac)
-                d = frac @ cell
-            dist = np.linalg.norm(d, axis=1)
+                _, dist = find_mic(d, np.asarray(cell, float), pbc=True)
+            else:
+                dist = np.linalg.norm(d, axis=1)
             j = int(np.argmin(dist))
             if dist[j] > tol:
                 raise ValueError("Cannot match symcof site to structure")

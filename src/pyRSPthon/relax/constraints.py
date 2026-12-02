@@ -105,6 +105,40 @@ def parse_cell_specs(specs):
     return out
 
 
+def specs_from_ase(constraints):
+    """
+    AtomSpec list for ASE constraints on the reference Atoms (atom indices of
+    sym/symt.inp): FixAtoms (all directions), FixCartesian (masked cartesian
+    components, True = fixed) and FixScaled (masked lattice components).
+    """
+    from ase.constraints import FixAtoms, FixCartesian, FixScaled
+
+    if constraints is None:
+        return []
+    if not isinstance(constraints, (list, tuple)):
+        constraints = [constraints]
+    out = []
+    for c in constraints:
+        if isinstance(c, FixAtoms):
+            comps = CARTESIAN
+        elif isinstance(c, (FixCartesian, FixScaled)):
+            axes = CARTESIAN if isinstance(c, FixCartesian) else LATTICE
+            comps = "".join(ax for ax, m in zip(axes, np.asarray(c.mask, bool)) if m)
+            if not comps:
+                continue
+        else:
+            raise TypeError(
+                f"Unsupported constraint {type(c).__name__}: use FixAtoms, "
+                "FixCartesian or FixScaled (or string specs)"
+            )
+        index = np.asarray(getattr(c, "index", getattr(c, "a", [])))
+        if index.dtype == bool:
+            index = np.nonzero(index)[0]
+        for i in index.reshape(-1):
+            out.append(AtomSpec("atom", int(i), comps, f"{type(c).__name__}[{int(i)}]"))
+    return out
+
+
 def needs_reference(atom_specs, cell_specs=()):
     """True when symt.inp (atom numbering or lattice vectors) is needed."""
     return (
@@ -323,13 +357,16 @@ class Constraints:
         return lines
 
 
-def build_constraints(basis, cellp, fix_atoms=(), fix_cell=(), sites=None, ref_cell=None):
+def build_constraints(basis, cellp, fix_atoms=(), fix_cell=(), sites=None, ref_cell=None,
+                      ase_constraints=()):
     """
-    Constraints for parsed or raw specs. `sites`/`ref_cell` come from the
-    reference structure (sym/symt.inp) and are only needed for atom
-    numbers and lattice directions.
+    Constraints for parsed or raw specs and/or ASE constraint objects
+    (FixAtoms, FixCartesian, FixScaled on the reference atoms).
+    `sites`/`ref_cell` come from the reference structure (sym/symt.inp) and
+    are only needed for atom numbers and lattice directions.
     """
     atom_specs = parse_atom_specs(fix_atoms) if not _parsed(fix_atoms) else list(fix_atoms)
+    atom_specs += specs_from_ase(ase_constraints)
     cell_specs = parse_cell_specs(fix_cell)
     selection = selected_sites(atom_specs, basis, sites)
     C = atom_constraint_rows(selection, basis.nsites, ref_cell)

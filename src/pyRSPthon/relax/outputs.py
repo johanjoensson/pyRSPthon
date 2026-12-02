@@ -7,10 +7,11 @@ import tempfile
 
 import ase.io
 import numpy as np
+from ase.calculators.singlepoint import SinglePointCalculator
 from ase.units import Ry
 
 from ..ase.atoms import read_symt, write_symt
-from .geometry import atoms_at, reference_sites
+from .geometry import atoms_at, forces_from_gradient, reference_sites
 
 logger = logging.getLogger(__name__)
 
@@ -45,15 +46,17 @@ def write_outputs(engine, cellp, x, v, a, symt="sym/symt.inp"):
             continue
         xe, ve, ae = parse_key(key, engine.basis.ndof)
         atoms = atoms_at(reference, sites, engine.basis, cellp, xe, ve, ae)
-        atoms.info = {}  # RSPt setup info is not extxyz-safe
-        atoms.info["energy_Ry"] = entry["energy"]
-        atoms.info["energy"] = entry["energy"] * Ry
+        atoms.info = {"energy_Ry": entry["energy"]}  # RSPt setup info is not extxyz-safe
+        results = dict(energy=entry["energy"] * Ry, free_energy=entry["energy"] * Ry)
+        if entry.get("forces_h"):
+            results["forces"] = forces_from_gradient(
+                engine.basis, sites, len(atoms), engine.basis.gradient(entry["forces_h"])
+            )
+        atoms.calc = SinglePointCalculator(atoms, **results)
         frames.append(atoms)
     written = []
     if frames:
         traj = os.path.join(engine.relax_dir, "trajectory.extxyz")
-        for atoms in frames:  # extxyz stores only calculator results as properties
-            atoms.calc = None
         ase.io.write(traj, frames, format="extxyz")
         written.append(traj)
     final = atoms_at(reference, sites, engine.basis, cellp, x, v, a)

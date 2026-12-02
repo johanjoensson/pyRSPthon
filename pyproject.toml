@@ -21,7 +21,7 @@ dependencies = [
     "numpy >= 1.22",
     "scipy >= 1.8",
     "matplotlib >= 3.5",
-    "ase >= 3.22",
+    "ase >= 3.23",  # FixCartesian mask semantics (True = fixed)
 ]
 
 [project.optional-dependencies]
