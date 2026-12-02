@@ -11,6 +11,7 @@ import os
 import numpy as np
 
 from ..read import read_symcof, read_symcof_types
+from ..read.symcof import rotations_in_lattice_basis
 from ..read.data import read_data, read_mt_radii
 from ..write.data import fix_mt_radii
 from ..read.harmonic_file import read_harmonic_file
@@ -25,6 +26,13 @@ from .optimize import (
     nelder_mead,
     quadratic_cell_search,
 )
+from .constraints import (
+    build_constraints,
+    needs_reference,
+    parse_atom_specs,
+    parse_cell_specs,
+)
+from .geometry import reference_sites
 from .strain import CellParameters
 
 logger = logging.getLogger(__name__)
@@ -89,49 +97,103 @@ def _setup_log(directory):
     return root, handler
 
 
+def load_reference(directory, basis, cellp, symt="sym/symt.inp"):
+    """
+    (sites, ref_cell) from the reference structure: the symt.inp atom of
+    every symcof site and the reference lattice vectors (rows, Angstrom).
+    """
+    from ..ase.atoms import read_symt
+
+    path = os.path.join(directory, symt)
+    if not os.path.exists(path):
+        raise ValueError(
+            f"{symt} not found: atom numbers and lattice directions need it; "
+            "use type:N to select symcof types instead"
+        )
+    reference = read_symt(path)
+    sites = reference_sites(directory, basis, cellp, reference)
+    ref_cell = np.asarray(reference.cell[:], float)
+    try:  # the constraint directions assume symt.inp is in RSPt's cartesian frame
+        rotations_in_lattice_basis(read_symcof(os.path.join(directory, "symcof")).rotations,
+                                   ref_cell)
+    except ValueError as err:
+        raise ValueError(
+            f"{symt} is not in the cartesian frame of symcof ({err}); cartesian/lattice "
+            "constraints and atom numbers need it to be - use type:N instead"
+        ) from None
+    return sites, ref_cell
+
+
+def setup_constraints(directory, basis, cellp, fix_atoms=(), fix_cell=()):
+    """Build the Constraints (reading sym/symt.inp only when needed)."""
+    atom_specs = parse_atom_specs(fix_atoms)
+    cell_specs = parse_cell_specs(fix_cell)
+    sites = ref_cell = None
+    if needs_reference(atom_specs, cell_specs):
+        sites, ref_cell = load_reference(directory, basis, cellp)
+    return build_constraints(basis, cellp, atom_specs, cell_specs, sites, ref_cell)
+
+
 def _relax_internal(
     engine, x0, v, a, use_forces, fmax, etol, max_steps, fd_delta, radius, curvature,
-    method="auto",
+    method="auto", Q=None,
 ):
-    """Relax the deltatau coefficients at fixed cell. Returns OptResult."""
+    """
+    Relax the deltatau coefficients at fixed cell, within x = x0 + Q z
+    (Q: orthonormal columns spanning the free coefficients; all when None).
+    Returns OptResult with the full coefficients.
+    """
     basis = engine.basis
-    proj_mat = basis.translation_projector()
-    ndof_eff = int(round(np.trace(proj_mat)))
+    x0 = np.asarray(x0, float)
+    Q = np.eye(basis.ndof) if Q is None else np.asarray(Q, float)
+    nfree = Q.shape[1]
+    # rigid translations inside the free space are zero modes of the energy
+    reduced = DisplacementBasis(basis.B @ Q, [nfree], basis.type_of_site)
+    proj_mat = reduced.translation_projector()
+    ndof_eff = int(round(np.trace(proj_mat))) if nfree else 0
     if ndof_eff == 0:
         ev = engine.evaluate(x0, v, a)
         if not ev.ok:
             raise RuntimeError(f"Evaluation failed ({ev.status})")
-        return OptResult(np.asarray(x0, float), ev.energy, True, 0)
+        return OptResult(x0.copy(), ev.energy, True, 0)
     scale_min = float(np.min(basis.force_scale()))
     gtol = fmax * scale_min
 
-    def energy(x):
-        ev = engine.evaluate(x, v, a)
+    def full(z):
+        return x0 + Q @ np.atleast_1d(np.asarray(z, float))
+
+    def energy(z):
+        ev = engine.evaluate(full(z), v, a)
         return ev.energy if ev.ok else None
 
+    z0 = np.zeros(nfree)
     if use_forces:
 
-        def fun_and_grad(x):
-            ev = engine.evaluate(x, v, a, need_forces=True)
+        def fun_and_grad(z):
+            ev = engine.evaluate(full(z), v, a, need_forces=True)
             if not ev.ok or ev.forces_h is None:
                 return None
-            return ev.energy, basis.gradient(ev.forces_h)
+            return ev.energy, Q.T @ basis.gradient(ev.forces_h)
 
     elif method == "nelder-mead":
-        return nelder_mead(
-            energy, x0, step=radius, xtol=gtol / curvature, ftol=etol,
+        res = nelder_mead(
+            energy, z0, step=radius, xtol=gtol / curvature, ftol=etol,
             max_evals=10 * max_steps, project=lambda m: proj_mat @ m,
         )
+        return _to_full(res, full)
     else:
-        if ndof_eff == 1 and basis.ndof == 1:
-            return line_minimum(energy, x0[0], fd_delta, xtol=gtol / curvature)
+        # Brent only for a genuinely 1-dof system; a 1-D constrained space
+        # is cheaper with finite-difference BFGS (Brent re-centres its window)
+        if ndof_eff == 1 and nfree == 1 and basis.ndof == 1:
+            res = line_minimum(energy, 0.0, fd_delta, xtol=gtol / curvature)
+            return _to_full(res, full)
 
-        def fun_and_grad(x):
-            return fd_gradient(energy, x, fd_delta)
+        def fun_and_grad(z):
+            return fd_gradient(energy, z, fd_delta)
 
-    return bfgs_trust(
+    res = bfgs_trust(
         fun_and_grad,
-        x0,
+        z0,
         gtol=gtol,
         max_steps=max_steps,
         radius=radius,
@@ -140,6 +202,14 @@ def _relax_internal(
         project=lambda g: proj_mat @ g,
         etol=etol,
     )
+    return _to_full(res, full)
+
+
+def _to_full(res, full):
+    """OptResult in reduced coordinates -> full deltatau coefficients."""
+    res.x = full(res.x)
+    res.history = [(full(z), e) for z, e in res.history]
+    return res
 
 
 def relax(
@@ -163,6 +233,8 @@ def relax(
     max_iter=80,
     mt_radii="keep",
     method="auto",
+    fix_atoms=(),
+    fix_cell=(),
     **runs_kwargs,
 ):
     """
@@ -181,13 +253,18 @@ def relax(
         finite-difference BFGS / line search when energy-only) or
         "nelder-mead" (derivative-free, energy-only: forces are not used;
         robust against noisy gradients, costs more SCFs)
+    fix_atoms: atom constraints, e.g. ["1", "3:z", "type:2:xy"] (see
+        relax.constraints); fixed coordinates keep their starting values and
+        constraints propagate to symmetry-equivalent atoms
+    fix_cell: cell constraints among "volume", "shape", "a", "b", "c"
     mt_radii: "keep" (radii of 'v' type scale with the volume) or "fixed"
         (convert the radii of the last RSPt run in `out` to absolute values
         in `data` and `dataForm`, backups are kept as *.orig)
 
     Returns:
     ========
-    dict with status, energy, x (deltatau coefficients), v, a, nruns
+    dict with status, energy, x (deltatau coefficients), v, a, nruns,
+    nfree_positions, nfree_cell
     """
     if forces not in ("auto", "on", "off"):
         raise ValueError("forces must be auto, on or off")
@@ -207,11 +284,28 @@ def relax(
                 n = fix_mt_radii(radii, [p[1] for p in pairs])
             logger.info(f"MT radii fixed to {radii} Bohr ({n} table rows changed)")
         basis, cellp, data = load_system(directory)
-        if positions and basis.ndof == 0:
-            logger.info("No internal degrees of freedom allowed by symmetry")
+        if fix_atoms and not positions:
+            logger.warning("Atom constraints ignored: positions are not relaxed")
+        if fix_cell and not cell:
+            logger.warning("Cell constraints ignored: the cell is not relaxed")
+        cons = setup_constraints(
+            directory, basis, cellp,
+            fix_atoms if positions else (), fix_cell if cell else (),
+        )
+        for line in cons.describe(basis):
+            logger.info(f"Constraint: {line}")
+        if positions and cons.nfree == 0:
+            if basis.ndof == 0:
+                logger.info("No internal degrees of freedom allowed by symmetry")
+            else:
+                logger.info("All internal degrees of freedom are fixed by the constraints")
             positions = False
             if not cell:
-                raise RuntimeError("Nothing to relax: all sites are fixed by symmetry")
+                raise RuntimeError("Nothing to relax: all sites are fixed")
+        if cell and cons.nfree_cell == 0:
+            raise RuntimeError(
+                "Nothing to relax in the cell: volume and shape are all fixed"
+            )
         engine = RSPtEngine(
             directory,
             basis,
@@ -240,8 +334,9 @@ def relax(
                     logger.warning(f"Using forces although {reason}")
                 use_forces = True
         logger.info(
-            f"Relaxation: positions={positions} (ndof {basis.ndof}), "
-            f"cell={cell} (shape modes {cellp.nshape}), forces={use_forces}"
+            f"Relaxation: positions={positions} (ndof {basis.ndof}, free {cons.nfree}), "
+            f"cell={cell} (shape modes {cellp.nshape}, free {cons.nfree_cell}), "
+            f"forces={use_forces}"
         )
         if cell:
             logger.warning(
@@ -257,7 +352,7 @@ def relax(
             if positions:
                 res = _relax_internal(
                     engine, state["x"], vv, aa, use_forces, fmax, etol,
-                    max_steps, fd_delta, radius, curvature, method,
+                    max_steps, fd_delta, radius, curvature, method, cons.Q,
                 )
                 if not res.converged:
                     logger.warning(f"Internal relaxation not converged at v={vv:.5f}")
@@ -268,18 +363,19 @@ def relax(
 
         converged = True
         if cell:
-            p0 = np.concatenate([[v], a])
+            Pc = cons.Pc
             res = quadratic_cell_search(
-                inner, p0, box=cell_box, ptol=cell_tol, etol=etol,
-                max_iter=max_cell_steps,
+                lambda w: inner(Pc @ w), np.zeros(Pc.shape[1]), box=cell_box,
+                ptol=cell_tol, etol=etol, max_iter=max_cell_steps,
             )
-            v, a = res.x[0], res.x[1:]
+            p = Pc @ res.x
+            v, a = p[0], p[1:]
             energy, converged = res.energy, res.converged
             x = state["x"]
         else:
             res = _relax_internal(
                 engine, x, v, a, use_forces, fmax, etol, max_steps, fd_delta,
-                radius, curvature, method,
+                radius, curvature, method, cons.Q,
             )
             x, energy, converged = res.x, res.energy, res.converged
         engine.apply(x, v, a)
@@ -296,6 +392,8 @@ def relax(
             a=a,
             nruns=engine.nruns,
             outputs=outputs,
+            nfree_positions=cons.nfree if positions else 0,
+            nfree_cell=cons.nfree_cell if cell else 0,
         )
     finally:
         log.removeHandler(handler)

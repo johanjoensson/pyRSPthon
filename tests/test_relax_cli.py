@@ -23,3 +23,12 @@ def test_run_internal(setup, monkeypatch, capsys):
     code = run_cli(monkeypatch, "run", "--forces", "on", "--fmax", "1e-5", "./fake.py", "--no-check-rspt")
     assert code == 0
     assert "converged" in capsys.readouterr().out
+
+
+def test_info_with_constraints(setup, monkeypatch, capsys):
+    assert run_cli(monkeypatch, "info", "--fix", "type:1", "--fix-cell", "volume") == 0
+    out = capsys.readouterr().out
+    assert "Free internal degrees of freedom: 1 of 2" in out
+    assert "Rigid-translation zero modes: 0" in out.split("With constraints:")[1]
+    assert "Free cell parameters: 1 of 2" in out
+    assert "site 1 (type 1): fixed" in out

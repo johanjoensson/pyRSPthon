@@ -39,9 +39,20 @@ def _scf_kwargs(args):
     )
 
 
+def add_constraint_args(p):
+    p.add_argument("--fix", action="append", default=[], metavar="SPEC",
+                   help="Keep atoms/coordinates at their starting values: atom number in "
+                        "sym/symt.inp (1-based) or type:N, optionally :COMPONENTS from "
+                        "xyz (cartesian) / abc (lattice). Ex. --fix 1 --fix 3:z --fix 2-4:xy "
+                        "--fix type:2. Symmetry-equivalent atoms are constrained too.")
+    p.add_argument("--fix-cell", action="append", default=[], metavar="WHAT",
+                   help="Keep cell quantities fixed: volume, shape, a, b, c (lattice lengths); "
+                        "repeat or comma separate")
+
+
 def cmd_info(args):
     from pyRSPthon.relax.engine import RSPtEngine
-    from pyRSPthon.relax.relax import load_system
+    from pyRSPthon.relax.relax import load_system, setup_constraints
 
     basis, cell, data = load_system(args.directory)
     engine = RSPtEngine(args.directory, basis)
@@ -51,6 +62,17 @@ def cmd_info(args):
     print(f"Rigid-translation zero modes: {len(basis.translation_modes())}")
     print(f"Allowed cell shape modes: {cell.nshape}")
     print(f"Forces: {level} ({reason})")
+    if args.fix or args.fix_cell:
+        from pyRSPthon.relax.harmonics import DisplacementBasis
+
+        cons = setup_constraints(args.directory, basis, cell, args.fix, args.fix_cell)
+        reduced = DisplacementBasis(basis.B @ cons.Q, [cons.nfree], basis.type_of_site)
+        print("With constraints:")
+        print(f"  Free internal degrees of freedom: {cons.nfree} of {basis.ndof}")
+        print(f"  Rigid-translation zero modes: {len(reduced.translation_modes())}")
+        print(f"  Free cell parameters: {cons.nfree_cell} of {1 + cell.nshape} (volume + shape)")
+        for line in cons.describe(basis):
+            print(f"  {line}")
 
 
 def cmd_check_forces(args):
@@ -83,6 +105,8 @@ def cmd_run(args):
         max_cell_steps=args.max_cell_steps,
         mt_radii=args.mt_radii,
         method=args.method,
+        fix_atoms=args.fix,
+        fix_cell=args.fix_cell,
         **_scf_kwargs(args),
     )
     print(f"{result['status']}: E = {result['energy']:.8f} Ry after {result['nruns']} RSPt evaluations")
@@ -97,7 +121,10 @@ def main():
     parser.add_argument("-d", "--directory", default=".")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("info", help="Show allowed degrees of freedom and force support").set_defaults(func=cmd_info)
+    p = sub.add_parser("info", help="Show allowed degrees of freedom and force support "
+                                    "(with --fix/--fix-cell: what the constraints leave free)")
+    add_constraint_args(p)
+    p.set_defaults(func=cmd_info)
 
     p = sub.add_parser("check-forces", help="Compare RSPt forces with finite differences")
     add_launcher_args(p)
@@ -121,6 +148,7 @@ def main():
                    help="nelder-mead: derivative-free, energy-only optimiser for the positions")
     p.add_argument("--mt-radii", choices=["keep", "fixed"], default="keep",
                    help="fixed: make the muffin-tin radii absolute so they do not follow the volume")
+    add_constraint_args(p)
     p.set_defaults(func=cmd_run)
 
     args = parser.parse_args()

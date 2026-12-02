@@ -58,6 +58,24 @@ cached in `relax/evaluations.json`, so an interrupted run resumes for free. The
 muffin-tin radii are kept (`--mt-radii keep`); a cell change makes `v`-type radii
 follow the volume, `--mt-radii fixed` makes them absolute (backups `*.orig`). `--method nelder-mead` relaxes the positions derivative-free (energy-only, robust against noisy gradients, more SCFs). The reference cell is stored in `relax/reference.json` so cell runs restart correctly. An ASE calculator is available as `pyRSPthon.ase.calculator.RSPt`.
 
+Degrees of freedom can be frozen with `--fix` and `--fix-cell` (both repeatable, values keep
+their starting values):
+
+```bash
+rspt_relax run --fix 1 --fix 3:z rspt          # atom 1 of sym/symt.inp fixed, z of atom 3 fixed
+rspt_relax run --fix 2-4:xy --fix type:5 rspt  # atoms 2-4 in x,y; every site of symcof type 5
+rspt_relax run --fix 1:c rspt                  # fractional coordinate along lattice vector c
+rspt_relax run --cell --fix-cell volume rspt   # shape relaxation at constant volume
+rspt_relax run --cell --fix-cell c rspt        # keep the length of lattice vector c
+rspt_relax info --fix 3:z --fix-cell a         # dry run: what the constraints leave free
+```
+
+RSPt moves symmetry-equivalent atoms together, so a constraint on one atom also constrains its
+equivalents (and fixing `a` in a tetragonal cell fixes `b`); this is logged, and to avoid it the
+symmetry must be lowered first. Fixing a lattice length is only possible when the allowed cell
+deformations do not rotate that vector (orthorhombic/tetragonal/hexagonal axes); otherwise fix
+`volume`/`shape` instead.
+
 All plot tools accept `--output FILE` for non-interactive figure export and
 `-d DIR` to point at a calculation directory.
 
