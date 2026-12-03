@@ -133,23 +133,38 @@ def add_orbital_arguments(parser, multiple=False):
     )
 
 
-def cli_main(parser, run):
+def run_plot(args, plot):
     """
-    Parse the arguments, apply the plot style and run. Errors in the input
-    data (unreadable or inconsistent files, bad selections) are reported as
-    one line on stderr with exit status 1 instead of a traceback; anything
-    else is a bug and keeps its traceback.
+    Apply the plot style and plot. Errors in the input data (unreadable or
+    inconsistent files, bad selections) are reported as one line on stderr
+    with exit status 1 instead of a traceback; anything else is a bug and
+    keeps its traceback.
     """
     from pyRSPthon.read.bands import BandReadError
 
-    args = parser.parse_args()
     apply_plot_style(args)
     try:
-        run(args)
+        plot(args)
     except (BandReadError, OrbitalSelectionError, OSError) as err:
-        print(f"{parser.prog}: error: {err}", file=sys.stderr)
-        sys.exit(1)
+        prog = getattr(args, "_prog", None) or "plot"
+        print(f"{prog}: error: {err}", file=sys.stderr)
+        return 1
+    return 0
 
+
+def plot_config_table(name):
+    """
+    The input-file settings of plot command name: the shared [plot] style
+    keys with [plot.name] on top.
+    """
+
+    def table(cfg):
+        plot = cfg.get("plot", {})
+        merged = {k: v for k, v in plot.items() if not isinstance(v, dict)}
+        merged.update(plot.get(name, {}))
+        return merged
+
+    return table
 
 
 def resolve_energy_unit(directory, args_eV):

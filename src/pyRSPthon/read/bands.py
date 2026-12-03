@@ -708,3 +708,66 @@ def read_bands(path=".", source=None, cluster=None, nk=None, ne=None, nbands=Non
     if source == "eigenvalues":
         return read_eigenvalues(os.path.join(path, "eigenvalues"), nbands=nbands)
     raise BandReadError(f"Unknown band source {source!r} (expected one of {SOURCES})")
+
+
+
+def _warn_stderr(msg):
+    import sys
+
+    print(f"warning: {msg}", file=sys.stderr)
+
+
+def load_bands(
+    path=".",
+    source=None,
+    cluster=None,
+    nk=None,
+    ne=None,
+    nbands=None,
+    orb_start=None,
+    efermi=None,
+    eV=False,
+    xticks=None,
+    labels=None,
+    warn=_warn_stderr,
+):
+    """
+    read_bands plus the usual normalisation: an energy reference (efermi,
+    in the data's own unit) and Ry -> eV conversion for eigenvalue sources,
+    and explicit tick positions/labels. Options that do not apply to the
+    kind of data found are reported through warn and ignored.
+    """
+    model = read_bands(
+        path,
+        source=source,
+        cluster=cluster,
+        nk=nk,
+        ne=ne,
+        nbands=nbands,
+        orb_start=orb_start,
+    )
+    if model.kind == "lines":
+        if efermi is not None:
+            model = with_reference(model, efermi)
+        if eV:
+            model = to_unit(model, "eV")
+        if nk is not None or ne is not None:
+            warn("-nk/-ne only apply to spectral (band.data) sources; ignored")
+    else:
+        ignored = [
+            flag
+            for flag, given in (
+                ("--efermi", efermi is not None),
+                ("--eV", eV),
+                ("--nbands", nbands is not None),
+            )
+            if given
+        ]
+        if ignored:
+            warn(
+                f"{', '.join(ignored)} only apply to eigenvalue sources; spectral "
+                "data are already relative to E_F in RSPt's output unit"
+            )
+    if xticks is not None or labels is not None:
+        model = with_labels(model, ticks=xticks, labels=labels)
+    return model

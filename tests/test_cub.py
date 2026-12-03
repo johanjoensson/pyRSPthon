@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -21,6 +22,7 @@ from pyRSPthon.read.symcof import read_symcof
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "cub")
 CASES = sorted(os.path.basename(d) for d in glob.glob(os.path.join(FIXTURES, "*")))
+SRC = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src"))
 
 
 def load_case(name):
@@ -114,3 +116,50 @@ def test_against_the_installed_cub(nk, num, den, tmp_path):
     tfile = glob.glob(str(tmp_path / "bz" / "cub.t.*"))[0]
     assert (tmp_path / "spts").read_text() == open(kfile).read()
     assert (tmp_path / "tetra").read_text() == open(tfile).read()
+
+
+# --------------------------------------------------------------------------
+# pyrspthon kpts grid
+# --------------------------------------------------------------------------
+
+
+def _calc_dir(tmp_path, name):
+    d = os.path.join(FIXTURES, name)
+    (tmp_path / "sym").mkdir()
+    (tmp_path / "bz").mkdir()
+    shutil.copy(os.path.join(d, "symt.inp"), tmp_path / "sym" / "symt.inp")
+    shutil.copy(os.path.join(d, "symcof"), tmp_path / "symcof")
+    shutil.copy(os.path.join(d, "cub.inp"), tmp_path / "bz" / "cub.inp")
+    return d
+
+
+def _kpts(args, cwd):
+    env = dict(os.environ, PYTHONPATH=SRC)
+    return subprocess.run([sys.executable, "-m", "pyRSPthon", "kpts", "grid", *args],
+                          cwd=cwd, env=env, capture_output=True, text=True)
+
+
+def test_kpts_grid_writes_cubs_spts_and_tetra(tmp_path):
+    d = _calc_dir(tmp_path, "cu_fcc_symtmap_shift")
+    result = _kpts(["-n", "8", "8", "8", "--shift", "1", "1", "1", "--shift-den", "2", "2", "2",
+                    "--cub-map"], tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "spts").read_text() == open(os.path.join(d, "spts")).read()
+    assert (tmp_path / "tetra").read_text() == open(os.path.join(d, "tetra")).read()
+    assert "tetrahedra" in result.stdout
+    assert not glob.glob(str(tmp_path / "*.pyrspthon-tmp"))
+
+
+def test_kpts_grid_no_tetra_and_unreduced(tmp_path):
+    _calc_dir(tmp_path, "nio_afm_identity")
+    result = _kpts(["-n", "2", "2", "2", "--no-tetra"], tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "spts").exists() and not (tmp_path / "tetra").exists()
+    result = _kpts(["-n", "2", "2", "2", "--unreduced"], tmp_path)
+    assert result.returncode == 0, result.stderr
+    _, w, _, _ = read_spts(str(tmp_path / "spts"))
+    assert len(w) == 8 and set(w) == {1}
+    assert read_tetra_header(str(tmp_path / "tetra"))[3] == 48
+    # a later --no-tetra leaves a stale tetra: say so
+    result = _kpts(["-n", "3", "3", "3", "--no-tetra"], tmp_path)
+    assert "does not match" in result.stderr

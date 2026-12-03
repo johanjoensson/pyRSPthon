@@ -19,9 +19,25 @@ class RunInterrupted(Exception):
         self.signame = signame
 
 
-def check_reset_fields(fields: list[str], t: int, e: int, l: int):
+class NodeCountError(RuntimeError):
+    """An energy parameter has the wrong number of radial nodes (RSPt's '*')."""
+
+
+def node_count_message(t, e, l):
+    return (
+        f"Wrong node count for type {t}, energy set {e}, l {l}: RSPt flagged "
+        "('*' in 'Energy parameters' in out) that the energy parameter found a "
+        "radial solution with the wrong number of nodes, i.e. the basis does not "
+        "fit this state. Change the basis (pyrspthon basis, [basis] in "
+        "pyrspthon.toml: energy set / iest of this l), or continue anyway with "
+        "--warn-node-count (warn_node_count = true)"
+    )
+
+
+def check_reset_fields(fields: list[str], t: int, e: int, l: int, on_wrong="error"):
     """
-    Check the node reset flag. Raise an exception if it is set.
+    Check the node reset flag. When it is set: raise NodeCountError
+    (on_wrong="error"), log a warning ("warn") or do nothing ("ignore").
     Parameters:
     ===========
     fields: list[str] - all fields for the energy parameters
@@ -34,6 +50,9 @@ def check_reset_fields(fields: list[str], t: int, e: int, l: int):
     e: int            - energy set checked
     l: int            - l quantum number checked
     """
+    # Spin-polarized runs add a spin column (down/up); the up row of a
+    # pair repeats neither t, e nor l.
+    fields = [f for f in fields if f not in ("up", "down")]
     if len(fields) == 11:
         t = int(fields[0])
         e = int(fields[1])
@@ -43,10 +62,13 @@ def check_reset_fields(fields: list[str], t: int, e: int, l: int):
         l = int(fields[1])
     elif len(fields) == 9:
         l = int(fields[0])
-    else:
+    elif len(fields) != 8:
         return t, e, l
     if fields[-3] == "*":
-        raise RuntimeError(f"Node reset flag for type {t}  energy set {e} and l {l}")
+        if on_wrong == "error":
+            raise NodeCountError(node_count_message(t, e, l))
+        if on_wrong == "warn":
+            logger.warning(node_count_message(t, e, l))
     return t, e, l
 
 
@@ -61,7 +83,10 @@ def check_fourier_arguments(fields: list[str]):
         return
     if int(fields[-1]) <= 5:
         raise RuntimeError(
-            f"Fourier mesh is not dense enough. Fourier argument is {fields[-1]}."
+            f"Fourier mesh is not dense enough. Fourier argument is {fields[-1]} for "
+            f"MT radius {fields[0]} (6 needed). Use a finer FFT mesh: ft1 ft2 ft3 in "
+            "dta/fourier_grid, then make data (and pyrspthon basis apply), or "
+            "fourier_grid = [n1, n2, n3] in [structure] / init --fourier-grid"
         )
 
 
@@ -83,21 +108,31 @@ def check_boundary_densities(
     mt_density: float - MT density to check
     """
     tol = max_boundary_mismatch if h <= h_max else 0.1
-    if len(fields) == 5 and fields[-1] == "mt":
-        t = int(fields[0])
-        h = int(fields[1])
-        mt_density = float(fields[2])
-    elif len(fields) == 4 and fields[-1] == "mt":
-        h = int(fields[0])
-        mt_density = float(fields[1])
-    elif len(fields) == 3 and fields[-1] == "int":
-        int_density = float(fields[0])
-        if abs(mt_density - int_density) > tol:
+    if len(fields) < 2 or fields[-1] not in ("mt", "int"):
+        return t, h, mt_density
+    values = [v for v in fields[:-1] if v != "..."]
+    # Leading integers label the row (t h, or h); the rest are densities,
+    # one per spin channel in spin-polarized runs.
+    labels = []
+    while values and values[0].lstrip("-").isdigit():
+        labels.append(int(values.pop(0)))
+    densities = [float(v) for v in values]
+    if fields[-1] == "mt":
+        if len(labels) == 2:
+            t, h = labels
+        elif len(labels) == 1:
+            h = labels[0]
+        mt_density = densities
+    else:
+        reference = mt_density if isinstance(mt_density, list) else [mt_density]
+        mismatch = max(
+            (abs(m - i) for m, i in zip(reference, densities)), default=0.0
+        )
+        if mismatch > tol:
             raise RuntimeError(
-                f"Fourier mesh is not dense enough. Density mismatch for type {t} harmonic {h} is {abs(mt_density - int_density)}."
+                f"Fourier mesh is not dense enough. Density mismatch for type {t} harmonic {h} is {mismatch}."
             )
         mt_density = 0
-
     return t, h, mt_density
 
 
@@ -144,7 +179,13 @@ def check_overlapping_muffin_tins(fields: list[str], ta: int):
 _NEIGHBOR_TABLE_TRIGGER = "Nearest neighbors: min_{b+R}"
 
 
-def check_rspt_run(h_max: int, max_boundary_mismatch: float, max_core_leakage: float):
+def check_rspt_run(
+    h_max: int,
+    max_boundary_mismatch: float,
+    max_core_leakage: float,
+    warn_node_count: bool = False,
+    node_count_checked: bool = False,
+):
     """
     Check an RSPt run for common errors.
     Checks energy reset parameter, look for stars in second column.
@@ -155,7 +196,13 @@ def check_rspt_run(h_max: int, max_boundary_mismatch: float, max_core_leakage: f
     h_max: int - Maximum harmonics to check for fine matching at the MT boundaries (usually 3 or 4)
     max_boundary_mismatch: float - Maximum allowed density mismatch at MT boundary (default 1e-3)
     max_core_leakage: float - Maximum allowed core leakage in electrons (default 1e-3)
+    warn_node_count: bool - Only warn about wrong node counts
+    node_count_checked: bool - The node counts were already checked while
+                         RSPt ran (check_early_fail): skip repeating warnings
     """
+    on_wrong = "error"
+    if warn_node_count:
+        on_wrong = "ignore" if node_count_checked else "warn"
     check_overlapping_mt = False
     check_reset = False
     check_fourier = False
@@ -185,7 +232,7 @@ def check_rspt_run(h_max: int, max_boundary_mismatch: float, max_core_leakage: f
                     for _ in range(4):
                         line = next(f, "")
                 if check_reset:
-                    t, e, l = check_reset_fields(line.strip().split(), t, e, l)
+                    t, e, l = check_reset_fields(line.strip().split(), t, e, l, on_wrong)
                 if "Lm    m1    m2    m3" in line:
                     check_fourier = False
                 if "Fourier transform parameters" in line:
@@ -265,7 +312,7 @@ def follow_lines(fname: str, proc: subprocess.Popen, poll_interval: float = 0.05
                 pass
 
 
-def check_early_fail(proc: subprocess.Popen):
+def check_early_fail(proc: subprocess.Popen, warn_node_count: bool = False):
     """
     Watch the out file while RSPt is running and fail fast on fatal setup
     errors (energy-parameter reset flags, overlapping muffin tins).
@@ -297,7 +344,9 @@ def check_early_fail(proc: subprocess.Popen):
                 for _ in range(4):
                     line = next(lines, "")
             if check_reset:
-                t, e, l = check_reset_fields(line.strip().split(), t, e, l)
+                t, e, l = check_reset_fields(
+                    line.strip().split(), t, e, l, "warn" if warn_node_count else "error"
+                )
     except (ValueError, IndexError) as exc:
         raise RuntimeError(
             f"Could not parse the line {line.strip()!r} in 'out' ({exc})"
@@ -336,7 +385,8 @@ def run_rspt(rspt_binary: list[str], run_prefix: list[str], check_rspt: bool, **
             pass
         proc = subprocess.Popen(run_prefix + rspt_binary)
         try:
-            check_early_fail(proc)
+            if check_rspt:
+                check_early_fail(proc, kwargs.get("warn_node_count", False))
             returncode = proc.wait()
         except BaseException as exc:
             # A terminal Ctrl-C already reached RSPt through the process
@@ -360,4 +410,4 @@ def run_rspt(rspt_binary: list[str], run_prefix: list[str], check_rspt: bool, **
             f"Return value was {returncode}."
         )
     if check_rspt:
-        check_rspt_run(**kwargs)
+        check_rspt_run(**kwargs, node_count_checked=True)

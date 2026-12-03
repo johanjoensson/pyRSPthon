@@ -7,11 +7,12 @@ semantic stop conditions of green_init, and cross-file consistency against
 data / symcof / spts / symt.inp when those are present.
 """
 
-from argparse import ArgumentParser
 import glob
 import os
 import sys
 
+from pyRSPthon import config
+from pyRSPthon.cli import _app
 from pyRSPthon.read.greeninp import ERROR, INFO, WARNING
 from pyRSPthon.run import report
 from pyRSPthon.verify import verify_green
@@ -28,11 +29,11 @@ def green_inp_files(directory):
     return [f for f in files if f == "green.inp" or f.startswith("green.inp-")]
 
 
-def main():
-    parser = ArgumentParser(
-        description="Verify RSPt input files (green.inp) in a run directory.",
-        epilog="exit codes: 0 clean, 1 errors found, 2 warnings found (with --strict)",
-    )
+DESCRIPTION = "Verify RSPt input files (green.inp) in a run directory."
+EPILOG = "exit codes: 0 clean, 1 errors found, 2 warnings found (with --strict)"
+
+
+def add_arguments(parser):
     parser.add_argument(
         "--directory", "-d", type=str, default=".", help="Run directory to verify"
     )
@@ -49,8 +50,16 @@ def main():
         help="Also report informational notes (skipped checks, ignored tokens)",
     )
     parser.set_defaults(min_level=WARNING)
-    args = parser.parse_args()
 
+
+SECTION = "verify"
+
+
+def config_table(cfg):
+    return config.section(cfg, "verify")
+
+
+def run(args):
     styled = report.detect_style()
 
     def emit(text, color=None):
@@ -59,7 +68,7 @@ def main():
     files = green_inp_files(args.directory)
     if not files:
         emit(f"No green.inp in {args.directory!r} - nothing to verify.")
-        sys.exit(0)
+        return 0
 
     n_errors = 0
     n_warnings = 0
@@ -87,10 +96,14 @@ def main():
             emit(f"  {finding.level:<7} {finding}", _LEVEL_COLOR[finding.level])
 
     if n_errors:
-        sys.exit(1)
+        return 1
     if args.strict and n_warnings:
-        sys.exit(2)
-    sys.exit(0)
+        return 2
+    return 0
+
+
+def main(argv=None):
+    sys.exit(_app.main(sys.modules[__name__], argv))
 
 
 if __name__ == "__main__":

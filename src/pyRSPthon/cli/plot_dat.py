@@ -1,7 +1,17 @@
-from pyRSPthon.cli._common import add_orbital_arguments, add_plot_arguments, cli_main
+"""
+Plot RSPt data files (dos, pdos, real-/imag-<dataset>).
+"""
+
+import sys
+
+from pyRSPthon.cli import _app
+from pyRSPthon.cli._common import (
+    add_orbital_arguments,
+    add_plot_arguments,
+    plot_config_table,
+)
 from pyRSPthon.plot import palette
 import matplotlib.pyplot as plt
-from argparse import ArgumentParser
 from itertools import product
 
 
@@ -338,15 +348,26 @@ def run(args):
     finish_plots(args)
 
 
-def main():
-    parser = ArgumentParser(
-        description="Plot RSPt data files (dos, pdos, real-/imag-<dataset>)."
-    )
+def add_arguments(parser):
     add_plot_arguments(parser, cluster=True, multiple_clusters=True)
     parser.add_argument("data", type=str, help="Dataset to plot (dos, pdos, hyb, ...)")
     parser.add_argument("--eV", action="store_true", help="Unit of energy is eV.")
     add_orbital_arguments(parser, multiple=True)
-    cli_main(parser, run)
+
+
+SECTION = "plot"
+
+
+def config_table(cfg):
+    return plot_config_table("dat")(cfg)
+
+
+# The framework applies the plot style and error handling around run().
+PLOT = True
+
+
+def main(argv=None):
+    sys.exit(_app.main(sys.modules[__name__], argv, prog="plot_dat"))
 
 
 if __name__ == "__main__":

@@ -6,15 +6,15 @@ spin/orbital moment columns (per shell a spin-down block then its spin-up
 block, or one j block for jj bases).
 """
 
-from argparse import ArgumentParser
 import sys
 
 from pyRSPthon.cli._common import (
     add_orbital_arguments,
     add_plot_arguments,
-    cli_main,
+    plot_config_table,
     finish_plots,
 )
+from pyRSPthon.cli import _app
 from pyRSPthon.cli.plot_band import add_band_arguments, load
 
 
@@ -78,8 +78,7 @@ def run(args):
     finish_plots(args)
 
 
-def build_parser():
-    parser = ArgumentParser(prog="plot_pband", description=__doc__)
+def add_arguments(parser):
     add_plot_arguments(parser, cluster=True)
     add_band_arguments(parser, source=False)
     add_orbital_arguments(parser)
@@ -107,11 +106,21 @@ def build_parser():
         default=1.0,
         help="Gamma correction for the composite weights (<1 boosts weak bands)",
     )
-    return parser
 
 
-def main():
-    cli_main(build_parser(), run)
+SECTION = "plot"
+
+
+def config_table(cfg):
+    return plot_config_table("pband")(cfg)
+
+
+# The framework applies the plot style and error handling around run().
+PLOT = True
+
+
+def main(argv=None):
+    sys.exit(_app.main(sys.modules[__name__], argv, prog="plot_pband"))
 
 
 if __name__ == "__main__":

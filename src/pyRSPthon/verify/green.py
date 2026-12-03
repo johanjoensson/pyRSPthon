@@ -406,7 +406,7 @@ def check_time_reversal(green, ctx):
             "include time-reversal symmetry!' - this is a fully-relativistic, "
             "non-spin-polarized run without space inversion, so RSPt demands "
             "a time-reversal-reduced k-mesh",
-            "regenerate the mesh with 'rspt_kpts grid ... --time-reversal', "
+            "regenerate the mesh with 'pyrspthon kpts grid ... --time-reversal', "
             "or append a k-point with weight 0 to spts to disable the check "
             "(only if the weights really do account for time reversal)",
         )
@@ -515,7 +515,7 @@ def check_cross(green, ctx):
                 "spectrum Band: the spts file has weights > 1 - it looks like "
                 "an SCF integration mesh, not a k-point path; the band panels "
                 "will not follow high-symmetry lines",
-                "generate a path file with 'rspt_kpts path' and use it as spts",
+                "generate a path file with 'pyrspthon kpts path' and use it as spts",
             )
         elif sp.gp_nkp:
             expected = sum(n + 1 for n in sp.gp_nkp) + 1

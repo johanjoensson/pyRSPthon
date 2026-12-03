@@ -1,6 +1,16 @@
-from argparse import ArgumentParser, ArgumentDefaultsHelpFormatter
+"""
+Generate a Density of States (DOS) plot from RSPt output (dos.dat).
 
-from pyRSPthon.cli._common import add_plot_arguments, cli_main, finish_plots
+Physics Conventions:
+- Energy reference: E - E_F = 0 (Fermi energy is shifted to 0).
+- Spin: Up (solid) is positive, Down (dashed) is plotted on the same positive scale.
+- Smearing: Uses the numerical smearing already applied by RSPt in dos.dat.
+"""
+
+import sys
+
+from pyRSPthon.cli import _app
+from pyRSPthon.cli._common import add_plot_arguments, finish_plots, plot_config_table
 from pyRSPthon.plot import palette
 from pyRSPthon.read import extract_dos
 
@@ -33,17 +43,23 @@ def run(args):
     finish_plots(args)
 
 
-def main():
-    parser = ArgumentParser(
-        description="Generate a Density of States (DOS) plot from RSPt output (dos.dat).\n\n"
-                    "Physics Conventions:\n"
-                    "- Energy reference: E - E_F = 0 (Fermi energy is shifted to 0).\n"
-                    "- Spin: Up (solid) is positive, Down (dashed) is plotted on the same positive scale.\n"
-                    "- Smearing: Uses the numerical smearing already applied by RSPt in dos.dat.",
-        formatter_class=ArgumentDefaultsHelpFormatter,
-    )
+def add_arguments(parser):
     add_plot_arguments(parser)
-    cli_main(parser, run)
+
+
+SECTION = "plot"
+
+
+def config_table(cfg):
+    return plot_config_table("dos")(cfg)
+
+
+# The framework applies the plot style and error handling around run().
+PLOT = True
+
+
+def main(argv=None):
+    sys.exit(_app.main(sys.modules[__name__], argv, prog="plot_dos"))
 
 
 if __name__ == "__main__":

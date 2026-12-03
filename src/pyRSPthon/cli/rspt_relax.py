@@ -6,23 +6,26 @@ cell (volume + symmetry-allowed shape), with or without forces.
 import logging
 import subprocess
 import sys
-from argparse import ArgumentParser
-
 import numpy as np
 
-from pyRSPthon.run import report
+from pyRSPthon import config
+from pyRSPthon.cli import _app
 from pyRSPthon.relax.engine import RunInterrupted
 from pyRSPthon.run.binaries import resolve_command
 
 
 def add_launcher_args(p):
-    p.add_argument("runcommand", nargs="+", help="RSPt executable, optionally preceded by launcher arguments")
+    p.add_argument("runcommand", nargs="+",
+                   help="RSPt executable, optionally preceded by launcher arguments "
+                        "(or command in [launcher] of pyrspthon.toml)")
     p.add_argument("--run-prefix", default="", metavar="CMD", help='Launcher command (ex. "mpirun -n 64")')
     p.add_argument("-f", "--fsq-conv", type=float, default=1e-9, help="SCF fsq convergence")
     p.add_argument("-i", "--max-iter", type=int, default=80, help="Max SCF iterations per geometry")
     p.add_argument("--restart-density", choices=["keep", "reset"], default="reset",
                    help="reset: reuse pot/eparm with a fresh iteration counter (default); keep: leave the counter (can falsely converge)")
     p.add_argument("--max-core-leakage", type=float, default=1e-3)
+    p.add_argument("--warn-node-count", action="store_true",
+                   help="Only warn about energy parameters with the wrong number of nodes")
     p.add_argument("--no-check-rspt", action="store_false", dest="check_rspt")
 
 
@@ -36,6 +39,7 @@ def _scf_kwargs(args):
         restart_density=args.restart_density,
         max_core_leakage=args.max_core_leakage,
         check_rspt=args.check_rspt,
+        warn_node_count=args.warn_node_count,
     )
 
 
@@ -116,9 +120,8 @@ def cmd_run(args):
     return 0 if result["converged"] else 2
 
 
-def main():
-    parser = ArgumentParser(description=__doc__)
-    parser.add_argument("-d", "--directory", default=".")
+def add_arguments(parser):
+    parser.add_argument("-d", "--directory", default=".", help="Calculation directory")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("info", help="Show allowed degrees of freedom and force support "
@@ -156,19 +159,25 @@ def main():
     add_constraint_args(p)
     p.set_defaults(func=cmd_run)
 
-    args = parser.parse_args()
+
+SECTION = "relax"
+
+
+def config_table(cfg):
+    return config.section(cfg, "relax", launcher=True)
+
+
+def run(args):
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
-        code = args.func(args) or 0
-    except KeyboardInterrupt:
-        sys.exit(130)
+        return args.func(args) or 0
     except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError, RunInterrupted) as err:
-        message = f"Error: {err}"
-        if report.detect_style(sys.stderr):
-            message = report.colorize(message, "red")
-        print(message, file=sys.stderr)
-        sys.exit(1)
-    sys.exit(code)
+        _app.error(err)
+        return 1
+
+
+def main(argv=None):
+    sys.exit(_app.main(sys.modules[__name__], argv))
 
 
 if __name__ == "__main__":

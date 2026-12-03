@@ -1,11 +1,14 @@
-from argparse import ArgumentParser
+"""
+Plot pdos-<cluster>.dat file(s).
+"""
+
 import sys
 import matplotlib.pyplot as plt
 
 from pyRSPthon.cli._common import (
     add_orbital_arguments,
     add_plot_arguments,
-    cli_main,
+    plot_config_table,
     finish_plots,
     resolve_energy_unit,
     apply_unit_conversion,
@@ -18,6 +21,7 @@ from pyRSPthon.orbitals import (
     select_orbitals,
     shell_labels,
 )
+from pyRSPthon.cli import _app
 from pyRSPthon.plot import palette
 
 
@@ -208,11 +212,24 @@ def run(args):
     finish_plots(args)
 
 
-def main():
-    parser = ArgumentParser(prog="plot_pdos", description="Plot pdos-<cluster>.dat file")
+def add_arguments(parser):
     add_plot_arguments(parser, cluster=True, multiple_clusters=True)
     add_orbital_arguments(parser, multiple=True)
-    cli_main(parser, run)
+
+
+SECTION = "plot"
+
+
+def config_table(cfg):
+    return plot_config_table("pdos")(cfg)
+
+
+# The framework applies the plot style and error handling around run().
+PLOT = True
+
+
+def main(argv=None):
+    sys.exit(_app.main(sys.modules[__name__], argv, prog="plot_pdos"))
 
 
 if __name__ == "__main__":

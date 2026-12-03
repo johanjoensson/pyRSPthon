@@ -412,6 +412,22 @@ def log_convergence_step(fsq, etot, delta_e):
         f.write(f" {fsq:15.8e} {etot:.10f} {delta_e:15.8e}\n")
 
 
+def check_inputs():
+    """
+    Before the first RSPt call: setups RSPt would stop on (preflight),
+    then green.inp. Raises RuntimeError; --no-verify skips both.
+    """
+    from .preflight import preflight
+
+    problems = preflight(".")
+    if problems:
+        raise RuntimeError(
+            "RSPt would not run here:\n  - " + "\n  - ".join(problems)
+            + "\n(--no-verify skips these checks)"
+        )
+    verify_green_inputs()
+
+
 def verify_green_inputs():
     """
     Verify green.inp (and any green.inp-* iteration variants) before running.
@@ -461,6 +477,7 @@ def runs(
     h_max: int = 3,
     max_boundary_mismatch: float = 1e-3,
     max_core_leakage: float = 1e-3,
+    warn_node_count: bool = False,
 ):
     """
     Run RSPt iterations until convergence is achieved.
@@ -481,6 +498,8 @@ def runs(
     verify_inputs: bool - Verify green.inp before the first iteration
     check_rspt: bool - Check the RSPt output for common problems
     h_max, max_boundary_mismatch, max_core_leakage - limits for the output checks
+    warn_node_count: bool - Only warn when an energy parameter has the wrong
+                     number of nodes (an error by default)
 
     Returns:
     ========
@@ -517,6 +536,7 @@ def runs(
                 h_max=h_max,
                 max_boundary_mismatch=max_boundary_mismatch,
                 max_core_leakage=max_core_leakage,
+                warn_node_count=warn_node_count,
             ),
         )
     except RuntimeError as err:
@@ -570,7 +590,7 @@ def _runs(
     with open("hist", "a") as f:
         f.write(f"run command: {run_command}\n")
     if verify_inputs:
-        verify_green_inputs()
+        check_inputs()
 
     fsq = state.fsq
     last_e = state.etot

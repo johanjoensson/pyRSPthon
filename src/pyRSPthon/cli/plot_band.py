@@ -8,56 +8,31 @@ Sources are auto-detected in the working directory (override with --source):
 - eigenvalues: raw eigenvalue file (no evconv needed)
 """
 
-from argparse import ArgumentParser, ArgumentDefaultsHelpFormatter
 import sys
 
-from pyRSPthon.cli._common import add_plot_arguments, cli_main, finish_plots
+from pyRSPthon.cli import _app
+from pyRSPthon.cli._common import add_plot_arguments, finish_plots, plot_config_table
+
+DESCRIPTION = __doc__.strip() + (
+    "\n\nPhysics Conventions:\n"
+    "- For pure DFT (bandfiles/fatbands/eigenvalues), plots sharp eigenvalues (ε_nk).\n"
+    "- For DFT+DMFT (band.data), plots the continuous interacting spectral function A(k,ω).\n"
+    "- Spectral data are relative to E_F. Raw eigenvalues and fatbands are absolute "
+    "(in Ry) unless --efermi is given."
+)
 
 
 def warn(msg):
     print(f"warning: {msg}", file=sys.stderr)
 
 
-def apply_band_options(model, args):
-    """
-    Apply the energy reference/unit and tick options to a loaded band model,
-    warning about options that do not apply to its kind.
-    """
-    from pyRSPthon.read import bands as B
-
-    efermi = getattr(args, "efermi", None)
-    eV = getattr(args, "eV", False)
-    if model.kind == "lines":
-        if efermi is not None:
-            model = B.with_reference(model, efermi)
-        if eV:
-            model = B.to_unit(model, "eV")
-        if args.num_k is not None or args.num_e is not None:
-            warn("-nk/-ne only apply to spectral (band.data) sources; ignored")
-    else:
-        ignored = [
-            flag
-            for flag, given in (
-                ("--efermi", efermi is not None),
-                ("--eV", eV),
-                ("--nbands", getattr(args, "nbands", None) is not None),
-            )
-            if given
-        ]
-        if ignored:
-            warn(
-                f"{', '.join(ignored)} only apply to eigenvalue sources; spectral "
-                "data are already relative to E_F in RSPt's output unit"
-            )
-    if args.xticks is not None or args.labels is not None:
-        model = B.with_labels(model, ticks=args.xticks, labels=args.labels)
-    return model
-
-
 def load(directory, args, cluster=None):
-    from pyRSPthon.read.bands import read_bands
+    """
+    Load and normalise the bands in directory according to the options.
+    """
+    from pyRSPthon.read.bands import load_bands
 
-    model = read_bands(
+    return load_bands(
         directory,
         source=getattr(args, "source", None),
         cluster=cluster,
@@ -65,8 +40,12 @@ def load(directory, args, cluster=None):
         ne=args.num_e,
         nbands=getattr(args, "nbands", None),
         orb_start=getattr(args, "orb_start", None),
+        efermi=getattr(args, "efermi", None),
+        eV=getattr(args, "eV", False),
+        xticks=args.xticks,
+        labels=args.labels,
+        warn=warn,
     )
-    return apply_band_options(model, args)
 
 
 def plot_dos_panel(ax, directory, model):
@@ -217,17 +196,7 @@ def add_band_arguments(parser, source=True):
     )
 
 
-def build_parser():
-    parser = ArgumentParser(
-        prog="plot_band",
-        description=__doc__ + "\n\n"
-                    "Physics Conventions:\n"
-                    "- For pure DFT (bandfiles/fatbands/eigenvalues), plots sharp eigenvalues (ε_nk).\n"
-                    "- For DFT+DMFT (band.data), plots the continuous interacting spectral function A(k,ω).\n"
-                    "- Spectral data are relative to E_F. Raw eigenvalues and fatbands are absolute "
-                    "(in Ry) unless --efermi is given.",
-        formatter_class=ArgumentDefaultsHelpFormatter,
-    )
+def add_arguments(parser):
     add_plot_arguments(parser)
     add_band_arguments(parser)
     parser.add_argument(
@@ -258,11 +227,21 @@ def build_parser():
         help="Expected bands per k-point in a raw eigenvalues file (checked; "
         "read from the file)",
     )
-    return parser
 
 
-def main():
-    cli_main(build_parser(), run)
+SECTION = "plot"
+
+
+def config_table(cfg):
+    return plot_config_table("band")(cfg)
+
+
+# The framework applies the plot style and error handling around run().
+PLOT = True
+
+
+def main(argv=None):
+    sys.exit(_app.main(sys.modules[__name__], argv, prog="plot_band"))
 
 
 if __name__ == "__main__":

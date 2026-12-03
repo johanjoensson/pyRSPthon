@@ -1,14 +1,15 @@
-from argparse import (
-    SUPPRESS,
-    ArgumentDefaultsHelpFormatter,
-    ArgumentParser,
-    ArgumentTypeError,
-    RawDescriptionHelpFormatter,
-)
-from pyRSPthon.run import runs
-from pyRSPthon.run import report
-from pyRSPthon.run.binaries import resolve_command
+"""
+Run SCF calculations with RSPt.
+"""
+
+from argparse import ArgumentTypeError
+import os
 import sys
+
+from pyRSPthon import config
+from pyRSPthon.cli import _app
+from pyRSPthon.run import runs
+from pyRSPthon.run.binaries import resolve_command
 
 
 EXIT_CODES = {
@@ -20,20 +21,25 @@ EXIT_CODES = {
     "stopped": 3,
 }
 
-
-class _Formatter(ArgumentDefaultsHelpFormatter, RawDescriptionHelpFormatter):
-    """Show defaults only for options that take a value; keep epilog line breaks."""
-
-    def _get_help_string(self, action):
-        text = action.help or ""
-        if (
-            action.option_strings
-            and action.nargs != 0
-            and action.default not in (None, "", SUPPRESS)
-            and "default" not in text.lower()
-        ):
-            text += " (default: %(default)s)"
-        return text
+EPILOG = (
+    "exit codes:\n"
+    "  0    converged\n"
+    "  1    error, or interrupted by SIGTERM\n"
+    "  2    not converged (max iterations reached, diverged, or the\n"
+    "       self-energy did not converge within --max-solver-it)\n"
+    "  3    stopped by a 'stop' or 'stopruns' file (remove it to restart)\n"
+    "  130  interrupted with Ctrl-C\n"
+    "\n"
+    "loops: --max-iter limits the SCF (charge self-consistency) iterations. For\n"
+    "DMFT, --max-solver-it limits the RSPt runs per SCF iteration: real axis\n"
+    "solvers do one solver step per RSPt run and RSPt stops before the density\n"
+    "until the self-energy has converged, so use a large value (ex. 99).\n"
+    "\n"
+    "Unquoted launcher arguments need '--': py_runs -f 1e-6 -i 50 -- mpirun -n 64 rspt\n"
+    "The command and all options can also be set in pyrspthon.toml, ex.\n"
+    '  [launcher]  command = "mpirun -n 64 rspt"\n'
+    "  [scf]       fsq_conv = 1e-6;  max_iter = 50"
+)
 
 
 def _positive_int(text: str) -> int:
@@ -46,48 +52,120 @@ def _positive_int(text: str) -> int:
     return value
 
 
-def run(runcommand: list[str], run_prefix: str, **kwargs):
+def run_scf(runcommand: list[str], run_prefix: str, **kwargs):
     rspt_executable, prefix_array = resolve_command(runcommand, run_prefix)
     return runs([rspt_executable], prefix_array, **kwargs)
 
 
-def main():
-    parser = ArgumentParser(
-        description="Run SCF calculations with RSPt.",
-        formatter_class=_Formatter,
-        epilog=(
-            "exit codes:\n"
-            "  0    converged\n"
-            "  1    error, or interrupted by SIGTERM\n"
-            "  2    not converged (max iterations reached, diverged, or the\n"
-            "       self-energy did not converge within --max-solver-it)\n"
-            "  3    stopped by a 'stop' or 'stopruns' file (remove it to restart)\n"
-            "  130  interrupted with Ctrl-C\n"
-            "\n"
-            "loops: --max-iter limits the SCF (charge self-consistency) iterations. For\n"
-            "DMFT, --max-solver-it limits the RSPt runs per SCF iteration: real axis\n"
-            "solvers do one solver step per RSPt run and RSPt stops before the density\n"
-            "until the self-energy has converged, so use a large value (ex. 99).\n"
-            "\n"
-            "Unquoted launcher arguments need '--': py_runs -f 1e-6 -i 50 -- mpirun -n 64 rspt"
-        ),
-    )
+# --------------------------------------------------------------------------
+# Option groups shared with `pyrspthon run`
+# --------------------------------------------------------------------------
 
-    run_group = parser.add_argument_group("Launcher Options")
-    run_group.add_argument(
+
+def add_launcher_arguments(parser):
+    """
+    The RSPt command and launcher prefix ([launcher] in pyrspthon.toml).
+    """
+    group = parser.add_argument_group("Launcher Options")
+    group.add_argument(
         "runcommand",
         nargs="+",
         type=str,
         help="RSPt executable, optionally preceded by launcher arguments "
-        '(ex. "rspt", "mpirun -n 64 rspt" or "rspt" together with --run-prefix "mpirun -n 64")',
+        '(ex. "rspt", "mpirun -n 64 rspt" or "rspt" together with --run-prefix "mpirun -n 64"); '
+        "may instead be set as command in [launcher] of pyrspthon.toml",
     )
-    run_group.add_argument(
+    group.add_argument(
         "--run-prefix",
         type=str,
         default="",
         metavar="CMD",
         help='Launcher command (ex. "mpirun -n 64" or "srun -n 128 -c 2")',
     )
+    group.add_argument(
+        "-d",
+        "--directory",
+        default=".",
+        metavar="DIR",
+        help="Calculation directory to run in",
+    )
+    return group
+
+
+def add_check_arguments(parser):
+    """
+    Sanity checks of the RSPt output after each RSPt run.
+    """
+    group = parser.add_argument_group("Basis & Physical Checks")
+    group.add_argument(
+        "--max-core-leakage",
+        type=float,
+        default=1e-3,
+        metavar="FLOAT",
+        help="Basis sanity check: max allowed core state leakage beyond muffin-tin spheres (electrons).",
+    )
+    group.add_argument(
+        "--max-boundary-mismatch",
+        type=float,
+        default=1e-3,
+        metavar="FLOAT",
+        help="Basis sanity check: max allowed charge density mismatch at the muffin-tin boundaries.",
+    )
+    group.add_argument(
+        "--h-max",
+        type=int,
+        default=3,
+        metavar="INT",
+        help="Harmonics up to this index must meet --max-boundary-mismatch; "
+        "higher harmonics are checked with a loose tolerance of 0.1.",
+    )
+    group.add_argument(
+        "--warn-node-count",
+        action="store_true",
+        help="Only warn when an energy parameter has the wrong number of radial "
+        "nodes ('*' in the energy parameters of out); by default RSPt is stopped, "
+        "since the basis does not fit the state.",
+    )
+    group.add_argument(
+        "--no-check-rspt",
+        action="store_false",
+        dest="check_rspt",
+        help="Skip all sanity checks of the RSPt output (energy parameter node "
+        "counts, Fourier mesh, boundary densities, core leakage).",
+    )
+    group.add_argument(
+        "--no-verify",
+        action="store_false",
+        dest="verify_inputs",
+        help="Skip the input checks before running (data, spts, starting density, "
+        "BZ integration vs tetra/green.inp, and the green.inp verification)",
+    )
+    return group
+
+
+def add_verbosity_arguments(group):
+    verbosity = group.add_mutually_exclusive_group()
+    verbosity.add_argument(
+        "--quiet",
+        "-q",
+        action="store_const",
+        const=-1,
+        dest="verbosity",
+        help="Only print the final summary",
+    )
+    verbosity.add_argument(
+        "--verbose",
+        "-v",
+        action="store_const",
+        const=1,
+        dest="verbosity",
+        help="Also print debug detail (solver status, timings, file operations)",
+    )
+    group.set_defaults(verbosity=0)
+
+
+def add_arguments(parser):
+    add_launcher_arguments(parser)
 
     conv_group = parser.add_argument_group("Convergence Criteria")
     conv_group.add_argument(
@@ -116,29 +194,7 @@ def main():
         help="Maximum number of SCF iterations (new densities) to run in this invocation.",
     )
 
-    basis_group = parser.add_argument_group("Basis & Physical Checks")
-    basis_group.add_argument(
-        "--max-core-leakage",
-        type=float,
-        default=1e-3,
-        metavar="FLOAT",
-        help="Basis sanity check: max allowed core state leakage beyond muffin-tin spheres (electrons).",
-    )
-    basis_group.add_argument(
-        "--max-boundary-mismatch",
-        type=float,
-        default=1e-3,
-        metavar="FLOAT",
-        help="Basis sanity check: max allowed charge density mismatch at the muffin-tin boundaries.",
-    )
-    basis_group.add_argument(
-        "--h-max",
-        type=int,
-        default=3,
-        metavar="INT",
-        help="Harmonics up to this index must meet --max-boundary-mismatch; "
-        "higher harmonics are checked with a loose tolerance of 0.1.",
-    )
+    add_check_arguments(parser)
 
     solver_group = parser.add_argument_group("DMFT / Solver Options")
     solver_group.add_argument(
@@ -159,54 +215,43 @@ def main():
 
     misc_group = parser.add_argument_group("Miscellaneous Options")
     misc_group.add_argument(
-        "--no-check-rspt",
-        action="store_false",
-        dest="check_rspt",
-        help="Skip the sanity checks of the RSPt output (energy parameters, "
-        "Fourier mesh, boundary densities, core leakage).",
-    )
-    misc_group.add_argument(
         "--save",
         action="store_true",
         help="After each SCF iteration, save out, pot, eparm, sig, band/dos/dat "
         "files and *.h5 files in outdir-DATE/outdir-N.",
     )
-    misc_group.add_argument(
-        "--no-verify",
-        action="store_false",
-        dest="verify_inputs",
-        help="Skip the green.inp verification before the first iteration",
-    )
-    verbosity = misc_group.add_mutually_exclusive_group()
-    verbosity.add_argument(
-        "--quiet",
-        "-q",
-        action="store_const",
-        const=-1,
-        dest="verbosity",
-        help="Only print the final summary",
-    )
-    verbosity.add_argument(
-        "--verbose",
-        "-v",
-        action="store_const",
-        const=1,
-        dest="verbosity",
-        help="Also print debug detail (solver status, timings, file operations)",
-    )
-    parser.set_defaults(verbosity=0)
-    args = parser.parse_args()
+    add_verbosity_arguments(misc_group)
+
+
+SECTION = "scf"
+
+
+def config_table(cfg):
+    return config.section(cfg, "scf", launcher=True)
+
+
+def run(args):
+    from pyRSPthon.basis import stale_restart_files
+
+    kwargs = _app.command_args(args, "directory")
     try:
-        result = run(**vars(args))
-    except KeyboardInterrupt:
-        sys.exit(130)
+        os.chdir(args.directory)
+        stale = stale_restart_files(".")
+        if stale:
+            print(
+                f"warning: {', '.join(stale)} predate the last basis change "
+                "(`pyrspthon basis apply --reset` starts afresh)",
+                file=sys.stderr,
+            )
+        result = run_scf(**kwargs)
     except (RuntimeError, OSError) as err:
-        message = f"Error: {err}"
-        if report.detect_style(sys.stderr):
-            message = report.colorize(message, "red")
-        print(message, file=sys.stderr)
-        sys.exit(1)
-    sys.exit(EXIT_CODES[result["status"]])
+        _app.error(err)
+        return 1
+    return EXIT_CODES[result["status"]]
+
+
+def main(argv=None):
+    sys.exit(_app.main(sys.modules[__name__], argv))
 
 
 if __name__ == "__main__":
