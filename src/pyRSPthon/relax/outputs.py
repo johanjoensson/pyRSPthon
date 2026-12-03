@@ -62,7 +62,7 @@ def write_outputs(engine, cellp, x, v, a, symt="sym/symt.inp"):
     final = atoms_at(reference, sites, engine.basis, cellp, x, v, a)
     final.info.update(reference.info)
     with tempfile.TemporaryDirectory() as tmp:
-        write_symt(final, prefix=tmp)
+        write_symt(final, prefix=tmp, pad_tol=0)  # the relaxed positions as they are
         target = os.path.join(os.path.dirname(path), "symt.inp.relaxed")
         shutil.copy(os.path.join(tmp, "symt.inp"), target)
     written.append(target)

@@ -43,6 +43,28 @@ def reciprocal_ops(rotations_cart, cell):
     return Hr.astype(int)
 
 
+def check_time_reversal(rotations_cart, spinpol, fullrel):
+    """
+    Refuse time-reversal reduction where it is wrong: with spin-orbit
+    coupling (fullrel) and a magnetization (spinpol), E(k) and E(-k) differ
+    unless inversion (which maps k to -k) is itself one of the symcof
+    operations. Without spin-orbit, or without a magnetization, k and -k
+    are equivalent and the reduction is exact.
+    """
+    if not (spinpol and fullrel):
+        return
+    has_inversion = any(
+        np.allclose(np.asarray(R, dtype=float), -np.eye(3), atol=1e-8) for R in rotations_cart
+    )
+    if not has_inversion:
+        raise ValueError(
+            "time-reversal reduction is wrong for this calculation: it is spin "
+            "polarized and fully relativistic (spin-orbit), and inversion is not "
+            "among the symcof operations, so E(k) and E(-k) differ. Drop "
+            "--time-reversal / time_reversal = true"
+        )
+
+
 def generate_grid(nks, shift_num=(0, 0, 0), shift_den=(1, 1, 1), map_matrix=None):
     """
     Generate the distinct points of a (generalized) Monkhorst-Pack grid.

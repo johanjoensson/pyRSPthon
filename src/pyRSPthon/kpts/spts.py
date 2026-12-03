@@ -22,17 +22,28 @@ Band-path files (as written by kpath):
 import numpy as np
 
 
+SPTS_WIDTH = 17  # written after one space: RSPt reads (3f18.0, i6)
+
+
 def format_spts_number(x, decimals=15):
     """
     Format a float the way RSPt's decwrn1(x, 17) does: fixed decimal,
     suppressed leading zero, 17 characters right-justified.
+
+    Unlike cub, never wider than 17 characters: RSPt reads the k-points
+    with (3f18.0, i6), so a wider number would shift the columns and the
+    weights would be misread without any error. Decimals are dropped for
+    |x| >= 1 (k-points of cells that are not reduced) to keep the width.
     """
-    s = f"{x:.{decimals}f}"
-    if s.startswith("0."):
-        s = s[1:]
-    elif s.startswith("-0."):
-        s = "-" + s[2:]
-    return f"{s:>17s}"
+    for d in range(decimals, -1, -1):
+        s = f"{x:.{d}f}"
+        if s.startswith("0."):
+            s = s[1:]
+        elif s.startswith("-0."):
+            s = "-" + s[2:]
+        if len(s) <= SPTS_WIDTH:
+            return f"{s:>{SPTS_WIDTH}s}"
+    raise ValueError(f"k-point coordinate {x} does not fit in {SPTS_WIDTH} characters")
 
 
 def write_spts(fname, kpoints, weights, grid=None, shift_num=None, shift_den=None):

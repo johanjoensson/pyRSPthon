@@ -17,7 +17,7 @@ Conventions (RSPt manual):
 
 from ase import Atoms, Atom
 from ase.units import Bohr
-from numpy.linalg import norm, solve
+from numpy.linalg import inv, norm, solve
 from numpy import array, empty, zeros, transpose, abs as np_abs, any as np_any, eye
 import datetime
 import warnings
@@ -160,7 +160,9 @@ def _read_new_format(f_it, first_line):
                     data["lattice_or_cartesian"],
                 ) = extract_atoms(f_it)
             elif keyword == "strainmatrix":
-                data["strainmatrix"] = extract_matrix(f_it).T
+                # applied as written: a_new = S a_old with the lattice
+                # vectors as columns (symt_base.c, readin.F)
+                data["strainmatrix"] = extract_matrix(f_it)
             elif keyword == "l_to_w":
                 data["l_to_w"] = extract_matrix(f_it)
             elif keyword == "offsets":
@@ -269,13 +271,19 @@ def read_symt(fname: str, lengthscale: float = 1.0):
     lengthscale = data.get("lengthscale", lengthscale)
     cell = data["cell"]  # dimensionless, rows are lattice vectors
     positions = data["positions"]
-    # Convert cartesian-tagged entries (given in units of the length scale)
-    # to fractional coordinates using the dimensionless cell.
-    for pos, l_or_c in zip(positions, data["lattice_or_cartesian"]):
-        pos[:] = vector_to_lattice(pos, l_or_c, cell)
+    # symt adds the offsets in each atom's own coordinates, then converts
+    # cartesian-tagged entries (units of the length scale) to fractional
+    # coordinates of the unstrained cell.
     if "offsets" in data:
         positions = positions + data["offsets"]
+    for pos, l_or_c in zip(positions, data["lattice_or_cartesian"]):
+        pos[:] = vector_to_lattice(pos, l_or_c, cell)
 
+    # The cell RSPt uses: the strain matrix acts on the lattice vectors
+    # (columns), a_new = S a_old, i.e. rows: cell @ S^T. Fractional
+    # positions are unchanged. write_symt divides S out again.
+    if "strainmatrix" in data:
+        cell = cell @ data["strainmatrix"].T
     cell_ang = (lengthscale * Bohr) * cell
 
     labels = data["labels"]
@@ -284,10 +292,13 @@ def read_symt(fname: str, lengthscale: float = 1.0):
     additional_info = {
         "spinpol": spinpol,
         "fullrel": data.get("fullrel", False),
-        "lmax": data.get("lmax", 8),
-        "mtradii": data.get("mtradii", 0),
         "labels": labels,
     }
+    # Only what the file sets: writing a default back would change the
+    # setup (symt's own defaults are mtradii 3 and lmax 8).
+    for key in ("lmax", "mtradii"):
+        if key in data:
+            additional_info[key] = data[key]
     # Sort for deterministic tag numbering
     unique_labels = sorted(set(labels))
     label_to_tag = {label: tag for tag, label in enumerate(unique_labels)}
@@ -358,7 +369,77 @@ def symmetrize_atoms(atoms: Atoms, symprec: float = 1e-5, angle_tol: float = -1.
     )
 
 
-def write_symt(geometry: Atoms, prefix=None):
+def primitive_atoms(atoms: Atoms, symprec: float = 1e-5, angle_tol: float = -1.0):
+    """
+    Return the primitive cell of atoms (spglib.standardize_cell with
+    to_primitive), positions wrapped into [0, 1). The positions are not
+    idealized. As with symmetrize_atoms, initial magnetic moments, tags and
+    info are not carried over; set them afterwards.
+    """
+    try:
+        import spglib
+    except ImportError:
+        raise RuntimeError(
+            "Reducing to the primitive cell needs spglib (pip install "
+            "'pyRSPthon[symmetry]'); without --primitive the cell is used as given"
+        ) from None
+
+    spglib_cell = (
+        atoms.cell[:],
+        atoms.get_scaled_positions(),
+        atoms.get_atomic_numbers(),
+    )
+    reduced = spglib.standardize_cell(
+        spglib_cell,
+        to_primitive=True,
+        no_idealize=True,
+        symprec=symprec,
+        angle_tolerance=angle_tol,
+    )
+    if reduced is None:
+        raise RuntimeError("spglib could not find the primitive cell of the structure")
+    lattice, scaled_positions, numbers = reduced
+    scaled_positions = scaled_positions % 1.0
+    scaled_positions[np_abs(scaled_positions - 1.0) < 1e-10] = 0.0
+    return Atoms(
+        cell=lattice,
+        scaled_positions=scaled_positions,
+        numbers=numbers,
+        pbc=True,
+    )
+
+
+PAD_DENOMINATOR = 24  # k/24 covers 1/2, 1/3, 1/4, 1/6, 1/8, 1/12, 1/24
+PAD_TOL = 1e-4
+
+
+def pad_coordinates(scaled, tol=PAD_TOL, denominator=PAD_DENOMINATOR):
+    """
+    Complete fractional coordinates that are a rounded k/24 (0.333333 ->
+    1/3, 0.166667 -> 1/6, ...) to full precision. symt compares positions
+    to machine precision, so a special position rounded to the few decimals
+    of a CIF breaks the symmetry it should find (hcp Mg at 0.333333: 4
+    operations instead of 12). Coordinates farther than tol from every
+    k/24 are left alone; tol <= 0 disables it.
+    Returns (coordinates, number changed by more than float noise (1e-12),
+    largest change).
+    """
+    import numpy as np
+
+    scaled = np.array(scaled, dtype=float)
+    if tol <= 0:
+        return scaled, 0, 0.0
+    k = np.rint(scaled * denominator)
+    exact = k / denominator
+    close = np.abs(scaled - exact) < tol
+    changed = close & (np.abs(scaled - exact) > 1e-12)
+    out = np.where(close, exact, scaled)
+    out[close & (out == 1.0) & (scaled < 1.0)] = 0.0  # 0.999999 is the origin
+    shift = float(np.max(np.abs(np.where(changed, exact, scaled) - scaled))) if changed.any() else 0.0
+    return out, int(changed.sum()), shift
+
+
+def write_symt(geometry: Atoms, prefix=None, pad_tol=PAD_TOL):
     """
     Create symt input file, symt.inp, from the ASE Atoms object geometry.
     symt-specific information, such as fullrel, lmax, etc. is taken from the
@@ -367,6 +448,11 @@ def write_symt(geometry: Atoms, prefix=None):
     ==========
     geometry: ASE Atoms - The structure to generate input for.
     prefix: str | None  - Directory to write symt.inp in.
+    pad_tol: float      - Complete rounded special positions (see
+                          pad_coordinates); 0 writes the positions as they are.
+    Returns:
+    ========
+    dict(padded=number of coordinates completed, max_shift=largest change)
     """
     fname = "symt.inp"
     if prefix is not None:
@@ -380,10 +466,15 @@ def write_symt(geometry: Atoms, prefix=None):
         )
 
     cell = geometry.get_cell() / Bohr
+    if "strainmatrix" in geometry.info:
+        # symt applies the strain itself: write the unstrained vectors
+        cell = cell @ inv(array(geometry.info["strainmatrix"], dtype=float)).T
     lengthscale = norm(cell[0])
     cell = cell / lengthscale
 
-    scaled_positions = geometry.get_scaled_positions(wrap=False)
+    scaled_positions, n_padded, max_shift = pad_coordinates(
+        geometry.get_scaled_positions(wrap=False), pad_tol
+    )
     if np_any(scaled_positions < 0) or np_any(scaled_positions >= 1):
         warnings.warn(
             "Some scaled positions lie outside [0, 1); RSPt may not fold them."
@@ -457,3 +548,4 @@ def write_symt(geometry: Atoms, prefix=None):
             f.write("\n")
             f.write("l_to_w\n")
             f.write(matrix_string(geometry.info["l_to_w"]) + "\n")
+    return dict(padded=n_padded, max_shift=max_shift)

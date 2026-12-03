@@ -10,6 +10,31 @@ import numpy as np
 from .spts import write_spts_band
 
 
+MAX_SEGMENTS = 20  # RSPt's segments(20) in green_init.F90
+
+
+def check_green_labels(labels):
+    """
+    The green.inp spectrum block holds one character per high-symmetry
+    point (read into character(len=1)) and at most 20 segments; RSPt would
+    silently truncate longer labels. Returns the labels with Γ written as G.
+    """
+    out = ["G" if lab in ("G", "Γ") else lab for lab in labels]
+    long = [lab for lab in out if len(lab) != 1 or not lab.isascii()]
+    if long:
+        raise ValueError(
+            f"RSPt's green.inp spectrum block takes one ASCII character per point; "
+            f"{', '.join(map(repr, long))} would be truncated. Choose a path "
+            "without these points (or rename them in special points)"
+        )
+    if len(out) - 1 > MAX_SEGMENTS:
+        raise ValueError(
+            f"the path has {len(out) - 1} segments; RSPt's green.inp spectrum block "
+            f"takes at most {MAX_SEGMENTS}"
+        )
+    return out
+
+
 def resolve_path(cell, path_string, special_points=None):
     """
     Resolve a path specification like "GXWLG" (or "G,X,W,L,G") into
@@ -119,6 +144,7 @@ def write_band_path(
     labels: list[str], nk_per_segment: list[int] (for the spectrum block)
     """
     labels, nodes = resolve_path(cell, path_string, special_points)
+    labels = check_green_labels(labels)
     nseg = len(labels) - 1
     if np.isscalar(nk_per_segment):
         nk_per_segment = [int(nk_per_segment)] * nseg

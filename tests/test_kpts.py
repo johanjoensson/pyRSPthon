@@ -105,3 +105,88 @@ def test_band_path(tmp_path):
     assert len(back_k) == 12  # 11 path points + 1 zero-weight point
     assert back_w[-1] == 0 and all(back_w[:-1] == 1)
     assert back_labels[0] == "G" and back_labels[10] == "M"
+
+
+@pytest.mark.parametrize(
+    "nk, shift, map_matrix",
+    [((4, 4, 4), (0, 0, 0), None), ((6, 6, 6), (1, 1, 1), CUB_MAP)],
+)
+def test_kplib_grid_is_reduced_with_symcof_only(fixtures, monkeypatch, nk, shift, map_matrix):
+    """
+    --min-distance takes only the full grid (coords) from kpLib and reduces
+    it with symcof; kpLib's own weights and distinct points (reduced with
+    spglib's full group) are ignored. A fake kpLib returns a known grid
+    (including a generalized one, via the cub map) with bogus reduction data.
+    """
+    from ase import Atoms
+
+    from pyRSPthon.kpts import grid as grid_module
+    from pyRSPthon.kpts import kplib
+
+    shift_den = (2, 2, 2)
+    points, D, _ = generate_grid(nk, shift, shift_den, map_matrix)
+    full = points / D
+    rng = np.random.default_rng(0)
+    full = full[rng.permutation(len(full))]  # kpLib's order must not matter
+    n_total = len(full)
+
+    def fake_suggest_grid(atoms, min_distance, include_gamma="auto"):
+        bogus = np.zeros(n_total, dtype=int)
+        bogus[0] = n_total  # "everything is one star": would be catastrophic
+        return {
+            "num_total_kpts": n_total,
+            "num_distinct_kpts": 1,
+            "coords": [list(row) for row in full],
+            "weights": list(bogus),
+            "distinct_coords": [list(full[0])],
+            "distinct_weights": [n_total],
+        }
+
+    monkeypatch.setattr(kplib, "suggest_grid", fake_suggest_grid)
+    symcof = os.path.join(fixtures, "symcof_fcc")
+    atoms = Atoms("Cu", cell=CUB_CELL, pbc=True)
+    kpoints, weights = grid_module.get_kpts_min_distance(atoms, 30.0, symcof_path=symcof)
+
+    assert weights.sum() == n_total
+    assert len(kpoints) > 1
+    expected = get_kpts(
+        CUB_CELL, nk, shift, shift_den, map_matrix=map_matrix, symcof_path=symcof
+    )
+    # The same orbits: representatives may differ, so compare orbit sizes
+    # and that each representative lies in the expected set's orbits.
+    assert sorted(weights) == sorted(expected[1])
+    group = reciprocal_ops(read_symcof(symcof).rotations, CUB_CELL)
+    expected_orbits = {}
+    for k, w in zip(*expected):
+        for H in group:
+            image = np.round((H @ k) % 1.0, 10) % 1.0
+            expected_orbits[tuple(image + 0.0)] = w
+    for k, w in zip(kpoints, weights):
+        key = tuple(np.round(k % 1.0, 10) % 1.0 + 0.0)
+        assert expected_orbits.get(key) == w
+
+
+def test_kplib_grid_respects_time_reversal_flag(fixtures, monkeypatch):
+    """Time reversal is used only when asked, never inherited from kpLib."""
+    from ase import Atoms
+
+    from pyRSPthon.kpts import grid as grid_module
+    from pyRSPthon.kpts import kplib
+
+    points, D, _ = generate_grid((4, 4, 4), (1, 1, 1), (2, 2, 2))
+    full = points / D
+    monkeypatch.setattr(
+        kplib,
+        "suggest_grid",
+        lambda atoms, d, include_gamma="auto": {"coords": [list(r) for r in full]},
+    )
+    symcof = os.path.join(fixtures, "symcof_fcc")
+    atoms = Atoms("Cu", cell=CUB_CELL, pbc=True)
+    k_plain, w_plain = grid_module.get_kpts_min_distance(atoms, 30.0, symcof_path=symcof)
+    k_tr, w_tr = grid_module.get_kpts_min_distance(
+        atoms, 30.0, symcof_path=symcof, time_reversal=True
+    )
+    assert w_plain.sum() == w_tr.sum() == len(full)
+    assert len(k_tr) <= len(k_plain)
+    expected = get_kpts(CUB_CELL, (4, 4, 4), (1, 1, 1), (2, 2, 2), symcof_path=symcof, time_reversal=True)
+    assert sorted(w_tr) == sorted(expected[1])

@@ -71,15 +71,21 @@ def validate_against_spglib(atoms, group: SymcofGroup, symprec=1e-5):
     """
     Cross-check a symcof group against spglib's analysis of the structure.
 
-    Returns a dict report with the spglib space group, the two group orders
-    and the number of operations spglib finds that symt weeded away (e.g. by
-    the spin axis). Requires spglib.
+    Returns a dict report with the spglib space group, the two group orders,
+    the rotations that spglib finds only with a fractional translation
+    (screw axes, glide planes in this origin: symt does not keep those,
+    e.g. 12 of the 24 of hcp) and the other rotations symt did not keep
+    ("weeded_ops": a spin axis, up/dn labels, or positions that are not
+    exact). Requires spglib.
     """
     import spglib
 
     cell = (atoms.cell[:], atoms.get_scaled_positions(), atoms.get_atomic_numbers())
     dataset = spglib.get_symmetry_dataset(cell, symprec=symprec)
     spg_rotations = np.unique(dataset.rotations, axis=0)
+    shifts = np.asarray(dataset.translations, dtype=float)
+    shifts = np.abs(shifts - np.rint(shifts))
+    pure = {tuple(r.flatten()) for r, t in zip(dataset.rotations, shifts) if np.all(t < 1e-4)}
 
     symcof_frac = rotations_in_lattice_basis(group.rotations, atoms.cell[:])
     symcof_set = {tuple(r.flatten()) for r in symcof_frac}
@@ -89,7 +95,8 @@ def validate_against_spglib(atoms, group: SymcofGroup, symprec=1e-5):
         "spacegroup": f"{dataset.international} ({dataset.number})",
         "symcof_order": len(symcof_set),
         "spglib_order": len(spglib_set),
-        "weeded_ops": sorted(spglib_set - symcof_set),
+        "weeded_ops": sorted((spglib_set & pure) - symcof_set),
+        "nonsymmorphic_ops": sorted(spglib_set - pure - symcof_set),
         "extra_ops": sorted(symcof_set - spglib_set),
     }
 
