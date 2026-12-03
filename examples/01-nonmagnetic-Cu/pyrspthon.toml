@@ -1,0 +1,36 @@
+# Non-spin-polarized fcc Cu, starting from a CIF.
+# (`pyrspthon config init Cu.cif --primitive` writes a fuller, commented version.)
+
+[launcher]
+command = "rspt"                # ex. "mpirun -n 16 rspt"
+
+[structure]                     # pyrspthon init
+structure = "Cu.cif"            # conventional cell: 4 atoms
+primitive = true                # reduce to the 1-atom fcc cell (needs spglib)
+mtradii = 3                     # MT radii method (3 is symt's default), see ../README.md
+make_all = true                 # run symt -all and make data
+smearing = "tetrahedron"        # BZ integration (symt's default); kpts grid writes spts + tetra
+
+[kpoints.grid]                  # pyrspthon kpts grid
+nk = [16, 16, 16]
+
+[kpoints.path]                  # pyrspthon kpts path
+path = "G,X,W,K,G,L,U,W,L,K"
+
+[scf]                           # pyrspthon scf
+fsq_conv = 1e-12
+max_iter = 80
+
+# symt's default basis, with the energy parameters that drift pinned:
+# iest = -1 keeps the linearization energy at the centre of its band.
+# With symt's flag 0 the 3d (and semicore 3s/3p) energies follow the
+# previous iteration and can leave their band in the first iterations,
+# which stops the SCF with "Wrong node count". 4s = 20 / 4p = 21: the
+# centre of gravity of the s / p partial DOS (symt's choice).
+[basis]
+tails = [0.3, -2.3, -1.5]
+
+[basis.types.Cu]
+core = "[Ne] 3s=0 3p=0"
+orbitals = { 4s = [1, 2, 3], 4p = [1, 2, 3], 3d = [1, 2], 3s = [1, 2], 3p = [1, 2] }
+iest = { 4s = 20, 4p = 21, 3d = -1, 3s = -1, 3p = -1 }

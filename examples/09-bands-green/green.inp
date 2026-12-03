@@ -1,0 +1,16 @@
+energymesh
+ 1001 -1.0 1.0 0.010      ! nemesh emin emax eim (Ry, relative to E_F)
+
+mixing
+ 1 0.15 0 0.6235          ! mix_method max_slope sigdiff_factor E_F
+                          ! REPLACE 0.6235 by the Fermi energy (Ry) of your
+                          ! converged run ("fermi energy" in out)
+
+spectrum
+ Band Pband eV
+    20    20    20    20    20    20    20    20    20
+ G     X     W     K     G     L     U     W     L     K
+
+cluster
+ 1 0 IdCu_d               ! norb U? identifier
+ 1 2 1 1 3                ! type l energy-set site basis

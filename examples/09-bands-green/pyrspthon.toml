@@ -1,0 +1,15 @@
+# Band structure of fcc Cu (../01-nonmagnetic-Cu) with green.inp.
+
+[launcher]
+command = "rspt"
+
+[kpoints.path]                  # pyrspthon kpts path
+path = "G,X,W,K,G,L,U,W,L,K"
+points_per_segment = 20         # interior points per segment
+
+[run]
+keep_density = true
+
+[plot.band]
+emin = -10.0                    # eV: the spectrum block asks for eV
+emax = 5.0

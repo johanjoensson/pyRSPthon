@@ -1,0 +1,17 @@
+energymesh
+ 1001 -1.0 1.0 0.010    ! nemesh emin emax eim (Ry, relative to E_F)
+
+spectrum
+ Dos Proj               ! dos.dat + pdos-<id>.dat per cluster; Proj: per orbital
+
+cluster
+ 1 0 IdNiUp_d           ! norb U? identifier
+ 1 2 1 1 3              ! type l energy-set site basis (3: cubic harmonics)
+
+cluster
+ 1 0 IdNiDn_d
+ 2 2 1 1 3
+
+cluster
+ 1 0 IdO_p
+ 3 1 1 1 0              ! O p (basis 0: spherical harmonics)

@@ -1,0 +1,11 @@
+# DOS / pDOS with green.inp, on top of a converged SCF (here AFM NiO from
+# ../03-antiferromagnet-NiO, types 1 = Ni up, 2 = Ni dn, 3 = O).
+
+[launcher]
+command = "rspt"
+
+[run]                           # pyrspthon run: one RSPt invocation
+keep_density = true             # do not disturb the converged pot/eparm/sig
+
+[plot.pdos]
+cluster = ["NiUp_d", "NiDn_d", "O_p"]

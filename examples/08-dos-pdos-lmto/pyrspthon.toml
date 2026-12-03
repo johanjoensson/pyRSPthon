@@ -1,0 +1,8 @@
+# LMTO DOS / l-projected DOS: one RSPt run with prnt(65) (and prnt(64)) set,
+# on a converged SCF that uses the tetrahedron method (spts + tetra from pyrspthon kpts grid).
+
+[launcher]
+command = "rspt"
+
+[run]
+keep_density = true

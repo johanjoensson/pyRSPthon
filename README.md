@@ -32,22 +32,172 @@ Requires Python >= 3.10.
 
 1. **Layer 1 (Core)**: `orbitals.py` provides underlying data structures.
 2. **Layer 2 (I/O & Adapters)**: `read/`, `write/`, and `ase/`. The `read()` functions return custom Data Transfer Objects (e.g. `NamedTuple` or `dataclass` representations of spectra). The `ase` module provides adapters converting core RSPt data to ASE `Atoms` objects.
-3. **Layer 3 (Business Logic)**: `kpts/`, `verify/`, and `run/`. Contains the core algorithmic logic for k-point generation, green.inp verification, and SCF loop execution.
-4. **Layer 4 (Presentation)**: `cli/`. Command-line entry points. 
+3. **Layer 3 (Business Logic)**: `kpts/`, `verify/`, `run/`, `relax/`, `basis/` and `setup/`. Contains the core algorithmic logic for k-point generation, green.inp verification, and SCF loop execution.
+4. **Layer 4 (Presentation)**: `cli/`. Command-line entry points: `cli/main.py` is the `pyrspthon` dispatcher; every command module provides `add_arguments(parser)` and `run(args)`, and `cli/_app.py` turns `pyrspthon.toml` sections into parser defaults.
 
 **Strict CLI Rule**: CLI scripts in `src/pyRSPthon/cli/` are strictly thin wrappers that handle `argparse` and direct standard I/O. All heavy lifting and logic lives in the core library. This ensures that users can programmatically invoke all functionality by importing from `pyRSPthon.read`, `pyRSPthon.run`, etc.
 
 ## Command line tools
 
+Everything is available through one command, `pyrspthon <command>` (also
+`python -m pyRSPthon <command>`):
+
 | Command | Purpose |
 |---|---|
-| `py_runs` | Drive RSPt SCF (and DMFT) cycles to convergence (replacement for `runs`) |
-| `plot_dos` / `plot_pdos` | Plot total / cluster-projected density of states (`dos.dat`, `pdos-*.dat`) |
-| `plot_band` / `plot_pband` | Plot (projected) band structures / spectral functions (`band.data`, `pband-*.data`, `bandfile_*`, `fatbands.*`, `eigenvalues`) |
-| `plot_dat` | Plot DMFT real/imag datasets (`real-*.dat`, `imag-*.dat`, hybridization, self-energies, ...) |
-| `rspt_structure` | Convert any ASE-readable structure (CIF, POSCAR, ...) to `sym/symt.inp`, optionally driving `symt -all` + `stick` to a runnable calculation directory |
-| `rspt_kpts` | Generate k-point meshes (`spts`) and band paths (`spts.band`) — a non-interactive replacement for `cub`/`kpath` |
-| `rspt_relax` | Structural relaxation: symmetry-allowed internal positions (via `deltatau`, with RSPt forces or energy-only) and/or cell (volume + shape, energy-only). Subcommands `info`, `check-forces`, `run` |
+| `pyrspthon init` | Structure file (CIF, POSCAR, ...) to `sym/symt.inp` (`--primitive` reduces to the primitive cell); with `--make-all` also `symt -all`, the BZ integration (`--smearing`, `--smearing-width`), the FFT mesh (`--fourier-grid`), `make data`, the `[basis]` of the input file and `atomdens` |
+| `pyrspthon kpts grid` / `kpts path` | k-point meshes (`spts`, with cub's tetrahedra in `tetra`) and band paths (`spts.band`) |
+| `pyrspthon basis show` / `diff` / `apply` | Show and change the LMTO basis and core configuration (see below) |
+| `pyrspthon scf` | SCF (and DMFT) cycles to convergence |
+| `pyrspthon run` | A single RSPt run, e.g. post-processing (DOS, bands, fatbands, spectral functions) after setting the `data` prnt flags or `green.inp` yourself; `--keep-density` restores `pot`/`eparm`/`sig` afterwards |
+| `pyrspthon relax info` / `check-forces` / `run` | Structural relaxation |
+| `pyrspthon verify` | Check `green.inp` against the other input files |
+| `pyrspthon plot dos` / `pdos` / `band` / `pband` / `dat` | Plots |
+| `pyrspthon config init` / `template` / `show` | Write an input file pre-filled from a structure file / write the commented template / check one and show what each command gets from it |
+
+The command is deliberately not called `rspt`, which is RSPt's own executable.
+
+Worked setups (non-magnetic, ferro- and antiferromagnetic, spin-orbit, from a
+CIF or an existing `symt.inp`, DOS/pDOS and bands with `green.inp` or the
+LMTO basis) are in [examples/](examples/README.md).
+
+### Input file: `pyrspthon.toml`
+
+Every command reads its settings from `pyrspthon.toml` in the calculation
+directory (or `--input FILE`); command line flags override them. Keys are the
+long option names (`fsq_conv` or `fsq-conv`); relative paths are relative to
+the file. Typos, wrong types and invalid choices are errors.
+
+```toml
+[launcher]                 # shared by scf, run and relax
+command = "mpirun -n 64 rspt"
+
+[scf]
+fsq_conv = 1e-9
+max_iter = 80
+
+[kpoints.grid]             # pyrspthon kpts grid
+nk = [12, 12, 12]
+
+[relax]                    # all relax subcommands ...
+fix = ["1", "3:z"]
+[relax.run]                # ... or only one
+cell = true
+
+[plot]                     # style of all plot commands
+dpi = 200
+[plot.band]
+emin = -0.5
+```
+
+Repeatable options (`--fix`) add to the file's list. `pyrspthon config show`
+validates the whole file.
+
+#### Starting from a structure file
+
+`pyrspthon config init` writes the commented template with the settings that
+follow from a structure file filled in, as a starting point:
+
+```bash
+pyrspthon config init Fe.cif     # writes pyrspthon.toml
+pyrspthon init                   # sym/symt.inp, symt -all, smearing, data, atomdens
+pyrspthon kpts grid              # spts + tetra, reduced with symcof
+pyrspthon scf                    # (pyrspthon kpts path: spts.band for bands)
+```
+
+- `[structure]`: the structure file and `make_all = true`. The structure is
+  used exactly as given; `--primitive` reduces it to the primitive cell with
+  spglib and writes `primitive = true` (a CIF usually holds the conventional
+  cell, e.g. 4 atoms for fcc, whose band path is the simple-cubic one). `spinpol`/`moments` (3d, 4f, 5f
+  magnets) and `fullrel` (Z >= 57) are suggested as comments.
+- `smearing = "tetrahedron"`: symt's default, the linear tetrahedron method
+  (`kpts grid` writes the `tetra` file). `green.inp` needs Fermi smearing:
+  `--smearing fermi|gaussian|methfessel-paxton`, with
+  `--smearing-width 2.5mRy|400K|...` (default 0.0025 Ry) and `--mp-order`.
+- `[kpoints.grid] nk` from a k-point spacing (`--kspacing`, default 0.03 1/Å
+  without 2π). The mesh is only reduced later, with symcof.
+- `[kpoints.path] path`: the first continuous segment of ASE's path for the
+  Bravais lattice.
+- `--with-basis` runs `symt` and `stick` in a scratch directory and writes
+  their default basis into `[basis]` (needs the RSPt binaries).
+
+Coordinates within `--pad-tol` (default 1e-4) of a multiple of 1/24 are
+written as that fraction in full (`0.333333` -> 1/3): symt compares
+positions to machine precision and would miss symmetry otherwise.
+
+Disordered (partially occupied) sites are refused, and so are
+`--primitive`/`--symmetrize` for a structure that carries per-site magnetic
+moments (spglib works by element and would drop them).
+
+The output checks of `scf`, `run` and `relax` stop RSPt when an energy
+parameter has the wrong number of radial nodes; `--warn-node-count`
+(`warn_node_count = true`) makes that a warning. See
+[examples/README.md](examples/README.md) for a basis that avoids it.
+
+### LMTO basis and core configuration
+
+symt chooses the basis and the core from Z. The `[basis]` section changes it
+per atom type, and `pyrspthon basis apply` writes it to both `dataForm` and
+`data` (`make data` regenerates `data` from `dataForm`), with `*.orig`
+backups. Start from the current basis:
+
+```bash
+pyrspthon basis show >> pyrspthon.toml   # the current basis, as [basis]
+# edit it, then
+pyrspthon basis diff                     # what would change
+pyrspthon basis apply --reset            # write it; start the SCF afresh
+```
+
+```toml
+[basis]
+tails = [0.3, -0.9, -2.3]          # tail energies kappa^2 (Ry), numbered from 1
+
+[basis.types.Ni]                   # element, type label, or type number
+core = "[Ne] 3s=0 3p=0"            # 3s/3p as semicore: kept with occupation 0
+orbitals = { 4s = [1, 2], 4p = [1, 2], 3d = [1, 2], 3s = [1, 2], 3p = [1, 2] }
+iest = { 4s = 20, 4p = 21 }        # energy-parameter flags (default 0)
+```
+
+- **Core states.** `"[Ar]"` is a noble-gas core, `"3d"` a full shell, `"3p=0"` an empty
+  (reference) state, `"5f5/2=2"` one j with an occupation, and
+  `{ state = "5f5/2=2", flag = 2 }` sets a core flag. `zval` is updated.
+- **Orbitals** map `nl` to tail numbers. For each l the highest n goes in energy set 1
+  and the next n in set 2 (semicore), and so on. The principal quantum numbers
+  (`nqu`) follow from the orbitals.
+- **Explicit arrays.** `bases`, `nqu` and `iest` can be given instead; `basis show`
+  uses them only when the compact form cannot reproduce a file.
+- **Tails are global and numbered by position.** Changing the κ² of tail 2 changes it
+  for every type that uses tail 2, including types `[basis]` does not mention.
+  Appending tails is safe.
+- **Types not mentioned keep their basis.** Element settings apply to all
+  types of that element, and a type label or number overrides them.
+- **Checks.** The edit is checked before anything is written. It catches an occupied
+  core state that is also a valence orbital, tail numbers out of range, and
+  RSPt's own core-flag rules.
+- **Flags.** Core flags and `iest` are checked against what RSPt's `cored`/`valcore`,
+  `readin` and `seteparm`/`senenus` actually do with them (summarised in
+  `pyRSPthon/basis/flags.py`). Settings RSPt would stop on, or that would overfill
+  a shell, are errors. Settings RSPt silently ignores or reinterprets produce
+  warnings, for example flag 3 (scalar, no SIC), flag -2, unknown values, and
+  iest 9 on a basis channel.
+- **Restart files.** `--reset` moves `pot`, `eparm`, their `*_last` copies, `convergence` and
+  `jacob*` aside, so the next SCF starts from atomic densities.
+- **`init --make-all`.** It applies `[basis]` after regenerating the files, so the input file
+  stays the source of truth.
+
+### Standalone scripts
+
+The original scripts remain and share the same code (and input file):
+
+| Script | Same as |
+|---|---|
+| `py_runs` | `pyrspthon scf`: drive RSPt SCF (and DMFT) cycles to convergence (replacement for `runs`) |
+| `plot_dos` / `plot_pdos` | `pyrspthon plot dos` / `pdos`: plot total / cluster-projected density of states (`dos.dat`, `pdos-*.dat`) |
+| `plot_band` / `plot_pband` | `pyrspthon plot band` / `pband`: plot (projected) band structures / spectral functions (`band.data`, `pband-*.data`, `bandfile_*`, `fatbands.*`, `eigenvalues`) |
+| `plot_dat` | `pyrspthon plot dat`: plot DMFT real/imag datasets (`real-*.dat`, `imag-*.dat`, hybridization, self-energies, ...) |
+| `rspt_structure` | `pyrspthon init`: convert any ASE-readable structure (CIF, POSCAR, ...) to `sym/symt.inp`, optionally driving `symt -all` + `stick` to a runnable calculation directory |
+| `rspt_kpts` | `pyrspthon kpts`: generate k-point meshes (`spts`, `tetra`) and band paths (`spts.band`) — a non-interactive replacement for `cub`/`kpath` |
+| `rspt_verify` | `pyrspthon verify` |
+| `rspt_relax` | `pyrspthon relax`: structural relaxation: symmetry-allowed internal positions (via `deltatau`, with RSPt forces or energy-only) and/or cell (volume + shape, energy-only). Subcommands `info`, `check-forces`, `run` |
 
 `rspt_relax` notes: use `--restart-density reset` (restarting from the previous
 density with `keep` can falsely converge in 2-3 iterations on a wrong state);
@@ -105,6 +255,8 @@ from pyRSPthon.read import read            # auto-dispatch on filename
 from pyRSPthon.read import extract_dos, extract_pdos, extract_dat
 from pyRSPthon.ase import read_symt, write_symt   # ASE Atoms <-> symt.inp
 from pyRSPthon.run import runs             # SCF driver, importable
+from pyRSPthon.datafile import DataFile    # lossless data/dataForm editing
+from pyRSPthon.basis import spec_from_table, build, apply   # [basis] specs
 ```
 
 **Important k-point invariant**: `rspt_kpts` reduces meshes using only the
