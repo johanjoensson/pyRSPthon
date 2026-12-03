@@ -48,10 +48,10 @@ def cif(name):
     "name, conventional, primitive, lattice",
     [("Cu", 4, 1, "FCC"), ("Si", 8, 2, "FCC"), ("NaCl", 8, 2, "FCC"), ("Fe", 2, 1, "BCC"), ("Mg", 2, 2, "HEX")],
 )
-def test_primitive_reduction(name, conventional, primitive, lattice):
+def test_reduce(name, conventional, primitive, lattice):
     pytest.importorskip("spglib")
     assert len(load_structure(cif(name))) == conventional
-    atoms = load_structure(cif(name), primitive=True)
+    atoms = load_structure(cif(name), reduce=True)
     assert len(atoms) == primitive
     assert atoms.cell.get_bravais_lattice().name == lattice
     scaled = atoms.get_scaled_positions(wrap=False)
@@ -64,10 +64,10 @@ def test_disordered_sites_are_refused():
         load_structure(cif("CuAu_disordered"))
 
 
-def test_primitive_without_spglib_is_explained(monkeypatch):
+def test_reduce_without_spglib_is_explained(monkeypatch):
     monkeypatch.setitem(sys.modules, "spglib", None)
-    with pytest.raises(RuntimeError, match="spglib.*without --primitive"):
-        load_structure(cif("Cu"), primitive=True)
+    with pytest.raises(RuntimeError, match="spglib.*without --reduce"):
+        load_structure(cif("Cu"), reduce=True)
 
 
 # --------------------------------------------------------------------------
@@ -101,7 +101,7 @@ def test_suggestions_for_magnetic_and_heavy_elements():
     fe = bulk("Fe", "bcc", 2.87)
     fe.set_initial_magnetic_moments([0.0])  # as read from a CIF: no moments
     values, notes, hints = suggest_settings(fe, "Fe.cif")
-    assert hints[("structure", "moments")] == ["Fe=2.2"]
+    assert hints[("structure", "moments")] == {"Fe": 2.2}
     assert hints[("structure", "spinpol")] is True
     assert ("structure", "fullrel") not in hints
     # moments carried by the structure (ASE's bulk sets them): spin
@@ -156,20 +156,20 @@ def test_render_replaces_the_basis_example():
 def test_config_init_round_trip(tmp_path):
     pytest.importorskip("spglib")
     shutil.copy(cif("Cu"), tmp_path / "Cu.cif")
-    result = pyrspthon("config", "init", "Cu.cif", "--primitive", cwd=tmp_path)
+    result = pyrspthon("config", "init", "Cu.cif", "--reduce", cwd=tmp_path)
     assert result.returncode == 0, result.stderr
     assert "from 4 to 1 atoms" in result.stdout
     path = tmp_path / "pyrspthon.toml"
     cfg = load_config(path)
-    assert cfg["structure"] == {"structure": "Cu.cif", "primitive": True, "make_all": True,
+    assert cfg["structure"] == {"structure": "Cu.cif", "reduce": True, "make_all": True,
                                 "smearing": "tetrahedron"}
     assert cfg["kpoints"]["grid"]["nk"] == [16, 16, 16]
     assert cfg["kpoints"]["path"]["path"] == "G,X,W,K,G,L,U,W,L,K"
     assert all(err is None for _, _, err in config_cmd.check(cfg, str(path)))
 
     # No overwriting without --force.
-    assert pyrspthon("config", "init", "Cu.cif", "--primitive", cwd=tmp_path).returncode == 1
-    assert pyrspthon("config", "init", "Cu.cif", "--primitive", "--force", cwd=tmp_path).returncode == 0
+    assert pyrspthon("config", "init", "Cu.cif", "--reduce", cwd=tmp_path).returncode == 1
+    assert pyrspthon("config", "init", "Cu.cif", "--reduce", "--force", cwd=tmp_path).returncode == 0
 
     # A bare `pyrspthon init` writes the cell the settings were made for
     # (make_all off: no RSPt binaries here).
@@ -180,7 +180,7 @@ def test_config_init_round_trip(tmp_path):
 
     atoms = read_symt(str(tmp_path / "sym" / "symt.inp"))
     assert len(atoms) == 1
-    assert np.allclose(atoms.cell[:], load_structure(cif("Cu"), primitive=True).cell[:], atol=1e-8)
+    assert np.allclose(atoms.cell[:], load_structure(cif("Cu"), reduce=True).cell[:], atol=1e-8)
     result = pyrspthon("kpts", "path", cwd=tmp_path)
     assert result.returncode == 0, result.stderr
     assert "G-X-W-K-G-L-U-W-L-K" in result.stdout
@@ -191,12 +191,12 @@ def test_config_init_uses_the_structure_as_given_by_default(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "Reduced" not in result.stdout
     cfg = load_config(tmp_path / "pyrspthon.toml")
-    assert "primitive" not in cfg["structure"]
+    assert "reduce" not in cfg["structure"]
     assert "Fe2, 2 atom(s)" in result.stdout
     assert cfg["structure"]["structure"] == os.path.relpath(cif("Fe"), tmp_path)
     assert cfg["kpoints"]["grid"]["nk"] == [7, 7, 7]
     text = (tmp_path / "pyrspthon.toml").read_text()
-    assert '# moments = ["Fe=2.2"]' in text
+    assert "# moments = { Fe = 2.2 }" in text
 
 
 def test_config_init_writes_the_bz_integration(tmp_path):

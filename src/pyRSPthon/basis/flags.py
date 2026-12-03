@@ -29,16 +29,30 @@ are dispatched on abs(flag):
 
 Energy-parameter flags iest (seteparm.F, senenus.F):
 
-    seteparm (getep, before setene/senenus): going through the bases in
-    order, the flag of each basis channel (l, set) becomes -1 if it is 0 or
-    9 and -|flag| otherwise, so basis channels are always enforced; that
-    value is copied to *every* set whose nqu(l) is the same n (same spin),
-    overwriting what those sets had. The first basis channel of an (l, n)
-    therefore decides it. Channels without a basis keep their value, except
-    that 0/9 become -1 when nqu(l) != l+1 (0 with nqu = l+1 means eparm 0).
+    seteparm runs only when there is no eparm file, i.e. in the first RSPt
+    run of a calculation (drspt.F: setep = 1 without eparm; getep saves
+    iest, resteset restores it after setene). In that run, going through
+    the bases in order, the flag of each basis channel (l, set) becomes -1
+    if it is 0 or 9 and -|flag| otherwise, so basis channels are enforced;
+    that value is copied to *every* set whose nqu(l) is the same n (same
+    spin), overwriting what those sets had. The first basis channel of an
+    (l, n) therefore decides it. Channels without a basis keep their value,
+    except that 0/9 become -1 when nqu(l) != l+1 (0 with nqu = l+1 sets
+    eparm to 0 Ry).
 
-    senenus, per channel with iest != 0:
-      1  band centre          2  band bottom        3  3/4 to the band top
+    Every later run reads the energies from eparm and applies the flags of
+    the data file as they are: a channel with 0 is not recomputed (the
+    "energy reset" column of out stays empty) and keeps the value carried
+    over in eparm, so it no longer follows its band (Cu with symt's flags:
+    the 3d energy set in run 1 has a node too many in run 2). The carried
+    value is not strictly constant either; the 0 Ry of the l = 3..8
+    channels has moved by run 2. The warnings below about what seteparm
+    overrides describe the first run.
+
+    senenus, per channel with iest != 0 (setene.F; the energies are those
+    where the radial function of nqu in the current spherical potential
+    has a given logarithmic derivative D at the sphere boundary):
+      1  band centre (D = -1) 2  band bottom        3  3/4 to the band top
       4  placeholder (e4 + .01)
       (1-4 are applied when negative, or when they raise the energy)
       7  zero                 8  interstitial average kinetic energy
@@ -57,10 +71,11 @@ Energy-parameter flags iest (seteparm.F, senenus.F):
              is matched against the deepest n of that l, wherever that n
              sits. Only l' = l is sensible (what symt writes); otherwise j
              indexes l''s list with l's slot.
-    0  no change (after seteparm only on channels without a basis)
+    0  no change: in the first run seteparm leaves 0 only on channels
+       without a basis; in later runs the energy stays where it is
     anything else (5, 6, 11+lmax..19, > 20+lmax) is silently ignored.
     With core SIC, an iest 0 channel matching the SIC state gets the SIC
-    energy; seteparm leaves no 0 on a basis channel.
+    energy (in the first run seteparm leaves no 0 on a basis channel).
 """
 
 from .notation import kappa_label, nl_label
@@ -210,7 +225,7 @@ def check_iest(datafile, t):
             if s <= nsets and l <= lmax and t.iest[s - 1][sp][l] == 9:
                 warnings.append(
                     f"{where}: iest 9 for l = {l} in set {s}{spin} is a basis channel, where "
-                    "RSPt (seteparm) turns 9 into -1 (band centre), not the average energy"
+                    "RSPt's first run (seteparm) turns 9 into -1 (band centre), not the average energy"
                 )
 
         # seteparm: going through the bases in order, a basis channel's flag

@@ -41,6 +41,7 @@ SECTIONS = {
     "verify": "pyrspthon verify",
     "plot": "pyrspthon plot (style; [plot.dos], [plot.band], ...)",
     "basis": "LMTO basis and core configuration (pyrspthon basis)",
+    "atoms": "starting atomic configurations for atomdens (pyrspthon init)",
 }
 
 

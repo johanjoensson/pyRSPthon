@@ -7,7 +7,7 @@ symt removes the symmetry operations that do not preserve it, so `symcof`
 
 `spinaxis` is written in **lattice coordinates** of the cell in `symt.inp`.
 This example keeps the conventional cubic cell, where lattice `[0, 0, 1]` is
-cartesian z. In the primitive bcc cell (`primitive = true`) the same
+cartesian z. In the primitive bcc cell (`reduce = true`) the same
 direction is `[1, 1, 0]`, because the primitive vectors are (-1,1,1)/2,
 (1,-1,1)/2 and (1,1,-1)/2. Without `spinaxis`, a spin-polarized `fullrel`
 setup gets lattice `[0, 0, 1]`.

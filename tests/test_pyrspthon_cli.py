@@ -292,9 +292,8 @@ def test_basis_show_diff_apply(tmp_path):
     assert "nothing to change" in pyrspthon("basis", "diff", cwd=tmp_path).stdout
 
     text = shown.stdout.replace(
-        'core = "[Ar]"\norbitals = { 4s = [1, 2], 4p = [1, 2], 3d = [1, 2] }',
-        'core = "[Ne] 3s=0 3p=0"\n'
-        "orbitals = { 4s = [1, 2], 4p = [1, 2], 3d = [1, 2], 3s = [1, 2], 3p = [1, 2] }",
+        'core = "[Ar]"\norbitals = ["4s", "4p", "3d"]',
+        'core = "[Ar]"\norbitals = ["4s", "4p", "3d", "3s", "3p"]',  # 3s/3p leave the core
     )
     assert text != shown.stdout
     (tmp_path / "pyrspthon.toml").write_text(text)

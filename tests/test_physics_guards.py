@@ -139,7 +139,7 @@ def test_spts_columns_hold_for_unreduced_cells(tmp_path):
 NIO_AFM = os.path.join(EXAMPLES, "03-antiferromagnet-NiO", "NiO_afm.xyz")
 
 
-@pytest.mark.parametrize("option", ["symmetrize", "primitive"])
+@pytest.mark.parametrize("option", ["symmetrize", "reduce"])
 def test_cell_changes_refuse_per_site_moments(option):
     pytest.importorskip("spglib")
     with pytest.raises(ValueError, match="magnetic moments"):

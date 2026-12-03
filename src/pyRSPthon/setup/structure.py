@@ -27,11 +27,11 @@ def check_ordered(atoms, path="structure"):
             )
 
 
-def load_structure(path, primitive=False, symmetrize=False, symprec=1e-5):
+def load_structure(path, reduce=False, symmetrize=False, symprec=1e-5):
     """
     Read a structure file (anything ASE reads: CIF, POSCAR, ...) the way
     `pyrspthon init` and `pyrspthon config init` both see it: optionally
-    refined with spglib, optionally reduced to the primitive cell. Moments
+    refined with spglib, optionally reduced by symmetry (reduce). Moments
     and RSPt settings are added later by prepare_atoms.
     """
     import ase.io
@@ -46,8 +46,8 @@ def load_structure(path, primitive=False, symmetrize=False, symprec=1e-5):
         _refuse_magnetic(atoms, path, "--symmetrize / symmetrize = true")
         atoms = symmetrize_atoms(atoms, symprec=symprec)
         changed.append("symmetrized")
-    if primitive:
-        _refuse_magnetic(atoms, path, "--primitive / primitive = true")
+    if reduce:
+        _refuse_magnetic(atoms, path, "--reduce / reduce = true")
         atoms = primitive_atoms(atoms, symprec=symprec)
         changed.append("reduced to the primitive cell")
     if changed and len(atoms) != n_given:
@@ -65,7 +65,7 @@ def _refuse_magnetic(atoms, path, option):
             f"{path} carries per-site magnetic moments; {option} would look at the "
             "elements only and drop them (e.g. collapse an antiferromagnetic cell). "
             "Use the structure as given, or remove the moments from the file and "
-            "set them afterwards with moments = [...]"
+            "set them afterwards per site: moments = { 1 = 2.0, 2 = -2.0 }"
         )
 
 
@@ -81,37 +81,76 @@ def reduction_note(atoms):
     n_given, how = reduced
     return (
         f"The cell went from {n_given} to {len(atoms)} atoms ({how}, by element "
-        "only, as asked); without --symmetrize/--primitive the cell is used as "
+        "only, as asked); without --symmetrize/--reduce the cell is used as "
         "given, e.g. a supercell for antiferromagnetic order"
     )
 
 
+TAGS = {"up": 1, "+": 1, "dn": -1, "down": -1, "-": -1}
+
+
+def _moment_value(setting):
+    """KEY=VALUE -> (key, (sign, size or None)); a tag has no size."""
+    key, _, value = str(setting).partition("=")
+    key, value = key.strip(), value.strip()
+    if not key or not value:
+        raise ValueError(f"moments take KEY=VALUE (element or site number = moment or up/dn), got {setting!r}")
+    if value.lower() in TAGS:
+        return key, (TAGS[value.lower()], None)
+    try:
+        m = float(value)
+    except ValueError:
+        raise ValueError(
+            f"moments {setting!r}: {value!r} is not a number or up/dn"
+        ) from None
+    return key, ((m > 0) - (m < 0), abs(m) or None)
+
+
 def parse_moments(moment_args, atoms):
     """
-    Apply --moments SYMBOL=VALUE settings to the initial magnetic moments.
+    Apply the moments settings ELEMENT=VALUE or SITE=VALUE (1-based site
+    number, in the order of the structure file) to atoms; a site setting
+    overrides its element's. VALUE is a moment (its sign gives the up/dn
+    label of symt.inp, its size the spin split of the starting density) or
+    one of symt's own tags up/dn (Hund's rule, as symt fills it).
+
+    Moments in the structure file count as numeric moments. Stores the
+    sizes per site (None: a tag or no moment) in atoms.info["moment_sizes"].
     """
     magmoms = atoms.get_initial_magnetic_moments()
+    # an up/dn label read from a symt.inp is a tag, not a moment of 1
+    labels = atoms.info.get("labels") or [None] * len(atoms)
+    sizes = list(atoms.info.get("moment_sizes") or [
+        None if label in ("up", "dn") else (abs(m) or None) for m, label in zip(magmoms, labels)
+    ])
     symbols = atoms.get_chemical_symbols()
+    by_element, by_site = [], []
     for setting in moment_args:
-        symbol, _, value = setting.partition("=")
-        if not value:
-            raise ValueError(f"--moments takes SYMBOL=VALUE, got {setting!r}")
-        try:
-            value = float(value)
-        except ValueError:
-            raise ValueError(f"--moments {setting!r}: {value!r} is not a number") from None
+        key, value = _moment_value(setting)
+        (by_site if key.isdigit() else by_element).append((key, value, setting))
+    for symbol, (sign, size), setting in by_element:
         indices = [i for i, s in enumerate(symbols) if s == symbol]
         if not indices:
-            raise ValueError(f"No atoms with symbol {symbol!r} in the structure")
+            raise ValueError(f"moments {setting!r}: no {symbol!r} atoms in the structure")
         signs = {int(m > 0) - int(m < 0) for m in magmoms[indices]} - {0}
         if len(signs) > 1:
             raise ValueError(
-                f"--moments {setting}: the structure file gives the {symbol} atoms "
+                f"moments {setting}: the structure file gives the {symbol} atoms "
                 "moments of both signs (e.g. antiferromagnetic order); one moment "
-                f"per element would make them all equal. Leave {symbol} out of moments"
+                f"per element would make them all equal. Set them per site "
+                f"(site number = moment) or leave {symbol} out"
             )
-        magmoms[indices] = value
+        for i in indices:
+            magmoms[i] = sign * (size or 1.0)
+            sizes[i] = size
+    for key, (sign, size), setting in by_site:
+        i = int(key) - 1
+        if not 0 <= i < len(atoms):
+            raise ValueError(f"moments {setting!r}: site {key} outside 1..{len(atoms)}")
+        magmoms[i] = sign * (size or 1.0)
+        sizes[i] = size
     atoms.set_initial_magnetic_moments(magmoms)
+    atoms.info["moment_sizes"] = [s if m else None for s, m in zip(sizes, magmoms)]
 
 
 def write_fourier_grid(path, grid):
@@ -132,7 +171,7 @@ def write_fourier_grid(path, grid):
         f.write("\n".join(lines) + "\n")
 
 
-def make_all(rundir, bin_dir=None, bz=None, atomdens=True, fourier_grid=None):
+def make_all(rundir, bin_dir=None, bz=None, atomdens=True, fourier_grid=None, starts=None):
     """
     Run the RSPt setup chain in rundir: symt -all in rundir/sym, then
     stick form > dataForm (in dta/) and stick dataForm > data, then the
@@ -143,6 +182,8 @@ def make_all(rundir, bin_dir=None, bz=None, atomdens=True, fourier_grid=None):
         `make data`. None keeps symt's (the tetrahedron method).
     fourier_grid: optional [n1, n2, n3] FFT mesh for dta/fourier_grid
         (None keeps symt's).
+    starts: optional {(Z, label): setup.atomdens.Start}: the atom/ inputs
+        to rewrite (occupations, moments) before atomdens is built.
     Returns a list of one-line descriptions of what was done.
     """
     symt = find_rspt_binary("symt", bin_dir)
@@ -178,10 +219,36 @@ def make_all(rundir, bin_dir=None, bz=None, atomdens=True, fourier_grid=None):
     env["PATH"] = os.path.dirname(stick) + os.pathsep + env.get("PATH", "")
     subprocess.run(["make", "data"], cwd=rundir, env=env, check=True)
     done.append("make data")
+    # symt just wrote fresh atom inputs: drop the copies of older ones
+    import glob
+
+    for stale in glob.glob(os.path.join(rundir, "atom", "data_*.symt")):
+        os.remove(stale)
+    if starts:
+        from pyRSPthon.setup.atomdens import write_starts
+
+        changed = write_starts(rundir, starts)
+        if changed:
+            done.append(f"starting configurations ({', '.join(changed)})")
     if atomdens:
         build_atomdens(rundir, stick, bin_dir)
         done.append("atomdens (atom/)")
     return done
+
+
+def remake_atomdens(rundir, bin_dir=None, starts=None):
+    """
+    Rewrite the atom/ inputs from starts (see make_all) and rebuild
+    atomdens, without running symt again. Returns the rewritten inputs.
+    """
+    stick = find_rspt_binary("stick", bin_dir)
+    if stick is None:
+        raise RuntimeError("Could not find the RSPt binary 'stick'. Set $RSPTHOME or pass --rspt-bin-dir.")
+    from pyRSPthon.setup.atomdens import write_starts
+
+    changed = write_starts(rundir, starts or {})
+    build_atomdens(rundir, stick, bin_dir)
+    return changed
 
 
 def build_atomdens(rundir, stick, bin_dir=None):

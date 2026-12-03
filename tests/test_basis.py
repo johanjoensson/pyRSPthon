@@ -88,7 +88,8 @@ def test_show_is_compact_for_symt_files():
     toml = spec_to_toml(spec_from_datafile(datafile))
     assert '[basis.types.Ba]\ncore = "[Kr] 4d 5s=0 5p=0"' in toml
     assert "6s = [1, 2, 3], 6p = [1, 2, 3], 5s = [1, 4], 5p = [1, 5]" in toml
-    assert "iest = { 6s = 20, 6p = 21 }" in toml
+    # symt's 0 on basis channels differs from the default -1: shown explicitly
+    assert "iest = { 6s = 20, 6p = 21, 5s = 0, 5p = 0 }" in toml
     assert "nqu" not in toml and "bases" not in toml
 
 
@@ -158,7 +159,8 @@ def test_nio_semicore():
         assert len(ni.core) == 7  # 3s/3p kept with occupation 0, as symt does
         assert ni.core_electrons == 10
         assert ni.nqu == [[[4, 4, 3, 4, 5, 6, 7, 8, 9]] * 2, [[3, 3, 3, 4, 5, 6, 7, 8, 9]] * 2]
-        assert ni.iest[0][0][:2] == [20, 21] and ni.iest[1][0][:2] == [0, 0]
+        # basis channels default to -1 (band centre in every run)
+        assert ni.iest[0][0][:3] == [20, 21, -1] and ni.iest[1][0][:3] == [-1, -1, 0]
         assert (0, 2, 1) in [(b.l, b.eset, b.tail) for b in ni.bases]
     oxygen = new.types[2]  # untouched; gets a second set copied from set 1
     assert oxygen.nqu == [[[2, 2, 3, 4, 5, 6, 7, 8, 9]] * 2] * 2
@@ -199,7 +201,7 @@ def test_removing_semicore():
     new = DataFile.parse(datafile.render())
     assert (new.nsets, new.zval) == (1, 8.0)
     assert len(new.types[0].bases) == 8
-    assert new.types[0].iest == [[[0] * 9] * 2]
+    assert new.types[0].iest == [[[-1, -1, -1] + [0] * 6] * 2]
 
 
 def test_element_label_number_precedence():
@@ -374,3 +376,122 @@ def test_green_inp_check_after_basis_change(tmp_path):
     apply(str(tmp_path), spec_of("[basis.types.Ni]\norbitals = { 4s = [1, 2], 4p = [1, 2] }"))
     after = [f for f in verify_green(str(tmp_path), "green.inp") if f.level == ERROR]
     assert len(after) > len(before)
+
+
+# --------------------------------------------------------------------------
+# Orbitals as a list (symt's tails), energy sets, semicore from the core
+# --------------------------------------------------------------------------
+
+BCC_FE = os.path.join(FIXTURES, "datafiles", "dataForm_bccFe")
+
+
+def test_orbital_list_gets_symts_tails():
+    text = read(BCC_FE)
+    datafile = DataFile.parse(text)
+    build(datafile, spec_of('[basis]\n[basis.types.Fe]\norbitals = "4s 4p 3d 3s 3p"\n'
+                            "iest = { 4s = 20, 4p = 21, 3d = 0, 3s = 0, 3p = 0 }"))
+    assert datafile.render() == text
+    assert datafile.warnings == []
+
+
+def test_default_tails_follow_symt():
+    from pyRSPthon.basis.spec import default_tails
+
+    assert default_tails(0, 1, 3) == [1, 2, 3]
+    assert default_tails(2, 1, 3) == [1, 2]
+    assert default_tails(1, 2, 3) == [1, 2]
+    assert default_tails(0, 1, 2) == [1, 2]
+
+
+def test_semicore_orbitals_leave_the_core():
+    datafile = DataFile.read(BCC_FE)
+    build(datafile, spec_of('[basis.types.Fe]\ncore = "[Ar]"\norbitals = ["4s", "4p", "3d"]'))
+    assert datafile.zval == 8.0
+    build(datafile, spec_of('[basis.types.Fe]\norbitals = ["4s", "4p", "3d", "3s", "3p"]'))
+    fe = datafile.types[0]
+    assert datafile.zval == 16.0 and fe.core_electrons == 10
+    assert [c.occ for c in fe.core if c.n == 3] == [0.0, 0.0, 0.0]
+    assert any("3s, 3p are semicore" in w for w in datafile.warnings), datafile.warnings
+
+
+def test_explicit_sets_group_channels():
+    datafile = DataFile.read(BCC_FE)
+    build(datafile, spec_of(
+        '[basis.types.Fe]\norbitals = ["4s", "4p", "3d", "3s", "3p"]\n'
+        'sets = [["4s", "4p"], ["3d", "3s", "3p"]]\niest = { 3d = -1 }'))
+    fe = datafile.types[0]
+    assert {(b.l, b.eset) for b in fe.bases} == {(0, 1), (1, 1), (2, 2), (0, 2), (1, 2)}
+    # set 1 has no d orbital: its d channel takes the lowest shell above the core
+    assert fe.nqu[0][0][:3] == [4, 4, 3] and fe.nqu[1][0][:3] == [3, 3, 3]
+    assert fe.iest[1][0][2] == -1
+    # 3d is in set 2 now: symt's tails for set >= 2
+    assert [b.tail for b in fe.bases if b.l == 2] == [1, 2]
+    toml = spec_to_toml(spec_from_datafile(datafile))
+    assert 'sets = [["4s", "4p"], ["3s", "3p", "3d"]]' in toml
+    again = DataFile.read(BCC_FE)
+    build(again, spec_of(toml))
+    assert again.render() == datafile.render()
+
+
+def test_states_only_in_sets_fix_nqu():
+    datafile = DataFile.read(BCC_FE)
+    build(datafile, spec_of(
+        '[basis.types.Fe]\ncore = "[Ar]"\norbitals = ["4s", "4p", "3d"]\n'
+        'sets = [["4s", "4p", "3d", "5f"]]\niest = { 5f = -1 }'))
+    fe = datafile.types[0]
+    assert fe.nqu[0][0][3] == 5 and fe.iest[0][0][3] == -1
+    assert all(b.l != 3 for b in fe.bases)
+
+
+@pytest.mark.parametrize(
+    "sets, message",
+    [
+        ('[["4s", "4p", "3d", "3s"], ["3p"]]', "one set has a single principal"),
+        ('[["4s", "4p", "3d"], ["3s"]]', "3p are in no energy set"),
+        ('[["4s", "4p", "3d"], ["3s", "3p", "3d"]]', "3d is in energy sets 1 and 2"),
+        ('[["4s", "4p", "3d"], [], ["3s", "3p"]]', "energy set 2 is empty"),
+    ],
+)
+def test_invalid_sets(sets, message):
+    datafile = DataFile.read(BCC_FE)
+    with pytest.raises(BasisSpecError, match=message):
+        build(datafile, spec_of(
+            f'[basis.types.Fe]\norbitals = ["4s", "4p", "3d", "3s", "3p"]\nsets = {sets}'))
+
+
+def test_inherited_sets_are_checked_against_merged_orbitals():
+    datafile = DataFile.read(os.path.join(FIXTURES, "data_nio"))
+    spec = spec_of(
+        '[basis.types.Ni]\norbitals = ["4s", "4p", "3d"]\nsets = [["4s", "4p", "3d"]]\n'
+        '[basis.types.28b]\norbitals = ["4s", "4p", "3d", "4f"]\n'
+    )
+    with pytest.raises(BasisSpecError, match=r"4f are in no energy set.*merged from \[basis.types.Ni\], \[basis.types.28b\]"):
+        build(datafile, spec)
+
+
+def test_sets_need_orbitals():
+    datafile = DataFile.read(BCC_FE)
+    with pytest.raises(BasisSpecError, match="sets need orbitals"):
+        build(datafile, spec_of('[basis.types.Fe]\nsets = [["4s"]]'))
+
+
+def test_basis_channels_default_to_minus_one():
+    datafile = DataFile.read(BCC_FE)
+    build(datafile, spec_of('[basis.types.Fe]\norbitals = ["4s", "4p", "3d", "3s", "3p"]\n'
+                            "iest = { 4s = 20, 4p = 21 }"))
+    fe = datafile.types[0]
+    assert fe.iest[0][0][:4] == [20, 21, -1, 0] and fe.iest[1][0][:4] == [-1, -1, 0, 0]
+    assert spec_to_toml(spec_from_datafile(datafile)).count("iest = { 4s = 20, 4p = 21 }") == 1
+
+
+def test_pin_all_fixes_types_the_spec_leaves_alone():
+    from pyRSPthon.basis import BasisSpec
+
+    datafile = DataFile.read(os.path.join(FIXTURES, "datafiles", "dataForm_NiO"))
+    build(datafile, BasisSpec(pin_all=True))
+    for t in datafile.types:
+        for b in t.bases:
+            assert all(row[b.l] == -1 for row in t.iest[b.eset - 1])
+    datafile = DataFile.read(os.path.join(FIXTURES, "datafiles", "dataForm_NiO"))
+    build(datafile, BasisSpec())  # basis apply: other types untouched
+    assert datafile.render() == read(os.path.join(FIXTURES, "datafiles", "dataForm_NiO"))

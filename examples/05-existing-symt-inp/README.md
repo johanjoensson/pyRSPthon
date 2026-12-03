@@ -34,10 +34,10 @@ equivalent, different labels keep them apart.
 To keep a `[basis]` for this calculation in the toml, start it from what
 symt made: `pyrspthon basis show >> pyrspthon.toml` (once: a second
 `[basis]` table makes the file invalid), then edit it and run
-`pyrspthon basis apply`. For 3d metals, pin the 3d (and semicore 3s/3p)
-energy parameters, e.g. `iest = { 4s = 20, 4p = 21, 3d = -1, 3s = -1, 3p = -1 }`
-as in [01-nonmagnetic-Cu](../01-nonmagnetic-Cu); `pyrspthon basis apply` again
-after every `make data`.
+`pyrspthon basis apply`. A type with `orbitals` gets `iest = -1` on its
+basis channels unless `iest` names them. symt's 0 flags (shown as `3d = 0`
+etc. by `basis show` on a file `pyrspthon init` did not write) can be
+deleted for that. Run `pyrspthon basis apply` again after every `make data`.
 
 The legacy positional `symt.inp` format works too, for both symt and
 `pyrspthon kpts`.

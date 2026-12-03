@@ -1,6 +1,6 @@
 # Non-spin-polarized fcc Cu from a CIF
 
-`Cu.cif` holds the conventional cubic cell (4 atoms). `primitive = true`
+`Cu.cif` holds the conventional cubic cell (4 atoms). `reduce = true`
 reduces it to the 1-atom fcc cell; without it the structure is used exactly
 as given. Spin polarization is off unless asked for (`spinpol`, or nonzero
 moments).
@@ -14,16 +14,17 @@ pyrspthon scf
 
 `smearing = "tetrahedron"` is symt's linear tetrahedron method; `pyrspthon
 kpts grid` writes the `tetra` file it needs next to `spts`. The `[basis]`
-section is symt's default basis with the Cu 3d and semicore 3s/3p energy
-parameters pinned to the centre of their bands (`iest = -1`); with symt's
-own flags they can drift out of the band in the second iteration and
-`pyrspthon scf` stops with "Wrong node count" (`--warn-node-count` makes
-that a warning instead).
+section is symt's default basis. pyrspthon gives the energy parameters of
+all basis channels `iest = -1` (the band centre, recomputed every
+iteration), except 4s/4p, which keep symt's 20/21. With symt's own 0,
+RSPt recomputes them only in the first run. The Cu 3d energy then leaves
+its band in the second iteration, and `pyrspthon scf` stops with "Wrong node
+count" (`--warn-node-count` makes that a warning instead).
 
 Check the first iterations in `out` (MT overlap `2S/d`, energy parameters,
 boundary densities); `pyrspthon scf` stops on the problems it can detect.
 
 Variations:
-- Keep the conventional cell: remove `primitive = true`.
-- Generate this file instead: `pyrspthon config init Cu.cif --primitive`.
+- Keep the conventional cell: remove `reduce = true`.
+- Generate this file instead: `pyrspthon config init Cu.cif --reduce`.
 - Denser or coarser mesh: change `nk`, or `pyrspthon kpts grid -n 12 12 12`.

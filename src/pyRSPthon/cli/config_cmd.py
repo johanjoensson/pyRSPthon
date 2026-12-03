@@ -32,9 +32,9 @@ command = "rspt"                # ex. "mpirun -n 64 rspt"
 # spinpol = true
 # fullrel = false
 # lmax = 8
-# moments = ["Fe=2.2"]
+# moments = { Fe = 2.2 }        # per element or site number: a moment, or "up"/"dn" (symt's tags)
 # symmetrize = true
-# primitive = true              # reduce to the primitive cell (needs spglib)
+# reduce = true                 # reduce the cell by symmetry (spglib; never a magnetic supercell)
 # pad_tol = 1e-4                # complete rounded special positions (0.333333 -> 1/3)
 # make_all = true               # run symt -all + stick (and apply [basis])
 # smearing = "tetrahedron"      # BZ integration: tetrahedron, fermi, gaussian, methfessel-paxton
@@ -79,12 +79,18 @@ max_iter = 80
 # emin = -0.5
 # emax = 0.5
 
+# [atoms.Ni]                    # starting atoms for atomdens (an element, or [atoms.Ni.up])
+# configuration = "[Ar] 3d=8 4s=2"            # replaces symt's shells; "3d=5,3": majority,minority
+
 # [basis]                       # LMTO basis and core (pyrspthon basis --help)
-# tails = [0.3, -0.9, -2.3]     # tail energies kappa^2 (Ry); a basis refers to them by number (1-based)
+# tails = [0.3, -2.3, -1.5]     # example tail energies kappa^2 (Ry); referred to by number (1-based)
 # [basis.types.Ni]              # an element, a type label or a type number
 #                               # (`pyrspthon basis show` prints the current basis)
-# core = "[Ne] 3s=0 3p=0"       # core states; occupation 0 keeps a semicore reference level
-# orbitals = { "4s" = [1, 2], "4p" = [1, 2], "3d" = [1, 2], "3p" = [1, 2] }
+# orbitals = ["4s", "4p", "3d", "3s", "3p"]   # symt's tails; or { "4s" = [1, 2, 3], ... }
+#                               # semicore (3s, 3p) leaves the core by itself
+# sets = [["4s", "4p", "3d"], ["3s", "3p"]]   # energy sets (default: highest n of each l in set 1)
+# iest = { "4s" = 20, "4p" = 21 }   # basis channels default to -1 (band centre)
+# core = "[Ne] 3s=0 3p=0"       # core states, when symt's need changing
 '''
 
 
@@ -192,10 +198,10 @@ def add_arguments(parser):
     p.add_argument("-o", "--output", default=None, help="File to write (default: DIR/pyrspthon.toml)")
     p.add_argument("--force", action="store_true", help="Overwrite an existing file")
     p.add_argument(
-        "--primitive",
+        "--reduce",
         action="store_true",
-        help="Reduce the cell to the primitive cell with spglib (and write "
-        "primitive = true). By default the structure is used exactly as given",
+        help="Reduce the cell by its symmetry to the primitive cell with spglib "
+        "(and write reduce = true). By default the structure is used exactly as given",
     )
     p.add_argument(
         "--symmetrize",
@@ -311,7 +317,7 @@ def write_initial(args):
     try:
         atoms = load_structure(
             args.structure,
-            primitive=args.primitive,
+            reduce=args.reduce,
             symmetrize=args.symmetrize,
             symprec=args.symprec,
         )
@@ -323,14 +329,14 @@ def write_initial(args):
             args.structure,
             toml_dir=os.path.dirname(os.path.abspath(output)),
             kspacing=kspacing,
-            primitive=args.primitive,
+            reduce=args.reduce,
             symmetrize=args.symmetrize,
             symprec=args.symprec,
             smearing=args.smearing,
             smearing_width=args.smearing_width,
             mp_order=args.mp_order,
         )
-        header = header_lines(atoms, args.structure, args.primitive, args.symprec)
+        header = header_lines(atoms, args.structure, args.reduce, args.symprec)
         header.append(f"Generated: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}")
         basis = default_basis(atoms, args.rspt_bin_dir) if args.with_basis else None
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as err:
@@ -375,7 +381,11 @@ def check(cfg, path):
         if name == "config":
             continue
         parser, tables = build_parser(name)
-        table = tables[name](cfg)
+        try:
+            table = tables[name](cfg)
+        except _config.ConfigError as err:
+            results.append((name, None, str(err)))
+            continue
         if not table:
             continue
         try:
@@ -391,6 +401,13 @@ def check(cfg, path):
             spec_from_config(cfg)
         except ValueError as err:
             results.append(("basis", None, str(err)))
+    if "atoms" in cfg:
+        from pyRSPthon.setup.atomdens import spec_from_config as atoms_spec
+
+        try:
+            atoms_spec(cfg)
+        except ValueError as err:
+            results.append(("atoms", None, str(err)))
     return results
 
 

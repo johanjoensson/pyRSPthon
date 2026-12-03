@@ -64,19 +64,24 @@ def report_symmetry(atoms, rundir):
 def apply_basis(args):
     """
     Apply the [basis] of the input file to the freshly generated dataForm
-    and data, so the input file stays the source of truth.
+    and data, so the input file stays the source of truth. Types it does
+    not mention keep symt's basis, with iest -1 on the basis channels
+    (pyRSPthon.basis.spec.BASIS_IEST) instead of symt's 0.
     """
-    from pyRSPthon.basis import apply, spec_from_config
+    from pyRSPthon.basis import BasisSpec, apply, spec_from_config
 
-    spec = spec_from_config(getattr(args, "_config", {}) or {})
-    if spec is None or not args.apply_basis:
+    if not args.apply_basis:
         return
+    spec = spec_from_config(getattr(args, "_config", None) or {})
+    source = f"[basis] from {args._config_path}" if spec is not None else "iest -1 on the basis channels"
+    spec = spec or BasisSpec()
+    spec.pin_all = True
     warnings = []
     changed = apply(args.output_dir, spec, backup=False, warnings=warnings)
     for w in warnings:
         print(f"warning: {w}", file=sys.stderr)
     if changed:
-        print(f"Applied [basis] from {args._config_path} to {', '.join(changed)}")
+        print(f"Applied {source} to {', '.join(changed)}")
 
 
 def bz_settings(args):
@@ -120,8 +125,12 @@ def add_arguments(parser):
         "--moments",
         action="append",
         default=[],
-        metavar="SYMBOL=VALUE",
-        help="Initial magnetic moment per element, e.g. --moments Fe=2.2",
+        metavar="KEY=VALUE",
+        help="Initial magnetic moment per element or per site (1-based, in file "
+        "order; a site overrides its element): a number, whose sign gives the up/dn "
+        "label of symt.inp and whose size the spin split of the starting density, "
+        "or symt's own tag up/dn (Hund's rule). E.g. --moments Fe=2.2, --moments 1=up "
+        "--moments 2=dn. Input file: moments = { Fe = 2.2 } or { 1 = \"up\", 2 = \"dn\" }",
     )
     parser.add_argument(
         "--symmetrize",
@@ -140,19 +149,20 @@ def add_arguments(parser):
     )
     cell = parser.add_mutually_exclusive_group()
     cell.add_argument(
-        "--primitive",
-        dest="primitive",
+        "--reduce",
+        dest="reduce",
         action="store_true",
         default=False,
-        help="Reduce to the primitive cell with spglib (a CIF is usually read "
-        "as the conventional cell)",
+        help="Reduce the cell by its symmetry to the primitive cell with spglib "
+        "(a CIF is usually read as the conventional cell). By element only: "
+        "never for a magnetic supercell",
     )
     cell.add_argument(
-        "--conventional",
-        dest="primitive",
+        "--no-reduce",
+        dest="reduce",
         action="store_false",
         help="Use the cell exactly as the structure file gives it (the default; "
-        "overrides primitive = true in the input file)",
+        "overrides reduce = true in the input file)",
     )
     parser.add_argument(
         "--make-all",
@@ -197,10 +207,17 @@ def add_arguments(parser):
         "symt's is too coarse ('Fourier mesh is not dense enough' from pyrspthon scf)",
     )
     parser.add_argument(
+        "--atomdens-only",
+        action="store_true",
+        help="Only rewrite the atom/ inputs from [atoms] and the moments and rebuild "
+        "atomdens (after symt -all ran; the up/dn labels in sym/symt.inp must not change)",
+    )
+    parser.add_argument(
         "--no-basis",
         dest="apply_basis",
         action="store_false",
-        help="With --make-all: do not apply the [basis] section of the input file",
+        help="With --make-all: keep symt's dataForm and data as they are (no [basis], "
+        "and symt's iest 0 on the basis channels instead of -1)",
     )
     parser.add_argument(
         "--rspt-bin-dir",
@@ -214,7 +231,47 @@ SECTION = "structure"
 
 
 def config_table(cfg):
-    return config.section(cfg, "structure")
+    table = config.section(cfg, "structure")
+    moments = table.get("moments")
+    if isinstance(moments, dict):
+        bad = [k for k, v in moments.items() if isinstance(v, (bool, dict, list))]
+        if bad:
+            raise config.ConfigError(
+                f"[structure] moments.{bad[0]}: expected a number or \"up\"/\"dn\""
+            )
+        table["moments"] = [f"{key}={value}" for key, value in moments.items()]
+    elif moments is not None:
+        raise config.ConfigError(
+            "[structure] moments: expected a table, e.g. moments = { Fe = 2.2 } or "
+            "{ 1 = \"up\", 2 = \"dn\" } (element or site number = moment or up/dn)"
+        )
+    return table
+
+
+def atom_starts(atoms, args):
+    """{(Z, label): Start} from the moments and the [atoms] section."""
+    from pyRSPthon.setup.atomdens import site_starts, spec_from_config
+
+    return site_starts(atoms, spec_from_config(getattr(args, "_config", None) or {}))
+
+
+def check_labels(atoms, rundir):
+    """The up/dn labels of atoms must be those symt.inp was written with."""
+    from pyRSPthon.ase import read_symt
+    from pyRSPthon.ase.atoms import moment_string
+
+    path = os.path.join(rundir, "sym", "symt.inp")
+    if not os.path.exists(path):
+        raise RuntimeError(f"{path} not found: run pyrspthon init (with make_all) first")
+    written = read_symt(path).info.get("labels")
+    labels = atoms.info.get("labels", [None] * len(atoms))
+    wanted = [moment_string(m, lab) for m, lab in zip(atoms.get_initial_magnetic_moments(), labels)]
+    if written is not None and list(written) != wanted:
+        raise ValueError(
+            "the moments give other up/dn labels than sym/symt.inp has "
+            f"({' '.join(wanted)} instead of {' '.join(written)}): run pyrspthon init "
+            "without --atomdens-only"
+        )
 
 
 def run(args):
@@ -229,7 +286,7 @@ def run(args):
     try:
         atoms = load_structure(
             args.structure,
-            primitive=args.primitive,
+            reduce=args.reduce,
             symmetrize=args.symmetrize,
             symprec=args.symprec,
         )
@@ -252,6 +309,15 @@ def run(args):
             lmax=args.lmax,
             moments=args.moments,
         )
+        starts = atom_starts(atoms, args)
+        if args.atomdens_only:
+            from pyRSPthon.setup import remake_atomdens
+
+            check_labels(atoms, args.output_dir)
+            changed = remake_atomdens(args.output_dir, args.rspt_bin_dir, starts)
+            what = f"rewrote {', '.join(changed)}; " if changed else ""
+            print(f"In {args.output_dir}: {what}atomdens rebuilt")
+            return 0
         padding = {}
         print(f"Wrote {write_input(atoms, args.output_dir, args.pad_tol, padding)}")
         if padding.get("padded"):
@@ -261,13 +327,17 @@ def run(args):
 
         if args.make_all:
             done = make_all(args.output_dir, args.rspt_bin_dir, bz=bz,
-                            fourier_grid=args.fourier_grid)
+                            fourier_grid=args.fourier_grid, starts=starts)
             print(f"In {args.output_dir}: {'; '.join(done)}")
             report_symmetry(atoms, args.output_dir)
             apply_basis(args)
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as err:
         _app.error(err)
         return 1
+    if starts and not args.make_all:
+        print("note: [atoms] and the moment sizes go into the atom/ inputs, which "
+              "symt -all writes: use make_all = true (or --atomdens-only afterwards)",
+              file=sys.stderr)
     return 0
 
 

@@ -381,7 +381,7 @@ def primitive_atoms(atoms: Atoms, symprec: float = 1e-5, angle_tol: float = -1.0
     except ImportError:
         raise RuntimeError(
             "Reducing to the primitive cell needs spglib (pip install "
-            "'pyRSPthon[symmetry]'); without --primitive the cell is used as given"
+            "'pyRSPthon[symmetry]'); without --reduce the cell is used as given"
         ) from None
 
     spglib_cell = (

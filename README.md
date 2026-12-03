@@ -44,7 +44,7 @@ Everything is available through one command, `pyrspthon <command>` (also
 
 | Command | Purpose |
 |---|---|
-| `pyrspthon init` | Structure file (CIF, POSCAR, ...) to `sym/symt.inp` (`--primitive` reduces to the primitive cell); with `--make-all` also `symt -all`, the BZ integration (`--smearing`, `--smearing-width`), the FFT mesh (`--fourier-grid`), `make data`, the `[basis]` of the input file and `atomdens` |
+| `pyrspthon init` | Structure file (CIF, POSCAR, ...) to `sym/symt.inp` (`--reduce` reduces the cell by symmetry); with `--make-all` also `symt -all`, the BZ integration (`--smearing`, `--smearing-width`), the FFT mesh (`--fourier-grid`), `make data`, the `[basis]` of the input file, the starting atoms (`[atoms]`, moments) and `atomdens`; `--atomdens-only` only redoes the last two |
 | `pyrspthon kpts grid` / `kpts path` | k-point meshes (`spts`, with cub's tetrahedra in `tetra`) and band paths (`spts.band`) |
 | `pyrspthon basis show` / `diff` / `apply` | Show and change the LMTO basis and core configuration (see below) |
 | `pyrspthon scf` | SCF (and DMFT) cycles to convergence |
@@ -105,8 +105,8 @@ pyrspthon scf                    # (pyrspthon kpts path: spts.band for bands)
 ```
 
 - `[structure]`: the structure file and `make_all = true`. The structure is
-  used exactly as given; `--primitive` reduces it to the primitive cell with
-  spglib and writes `primitive = true` (a CIF usually holds the conventional
+  used exactly as given; `--reduce` reduces it by symmetry to the primitive
+  cell with spglib and writes `reduce = true` (a CIF usually holds the conventional
   cell, e.g. 4 atoms for fcc, whose band path is the simple-cubic one). `spinpol`/`moments` (3d, 4f, 5f
   magnets) and `fullrel` (Z >= 57) are suggested as comments.
 - `smearing = "tetrahedron"`: symt's default, the linear tetrahedron method
@@ -124,8 +124,39 @@ Coordinates within `--pad-tol` (default 1e-4) of a multiple of 1/24 are
 written as that fraction in full (`0.333333` -> 1/3): symt compares
 positions to machine precision and would miss symmetry otherwise.
 
+#### Magnetic order and starting atoms
+
+`moments` takes a moment per element or per site (1-based, in the order of
+the structure file; a site overrides its element):
+
+```toml
+[structure]
+moments = { Fe = 2.2 }             # all Fe atoms
+moments = { 1 = 2.0, 2 = -2.0 }    # per site (an antiferromagnet)
+moments = { 1 = "up", 2 = "dn" }   # symt's own tags
+```
+
+Its sign becomes the `up`/`dn` label of `symt.inp`; for these labels symt
+builds spin-polarized starting atoms (`atom/data_<Z>.<label>`, majority by
+Hund's rule). The size of a numeric moment then sets the split of the open
+shell (f, else d, else the outermost p or s) in those atoms: (n + m)/2
+majority and (n - m)/2 minority electrons. The tags keep symt's atoms. Moments
+in the structure file (extended-xyz `initial_magmoms`) count as numeric.
+
+`[atoms.<element>]` (or `[atoms.<element>.<label>]`, e.g. `[atoms.Ni.up]`)
+replaces shells of symt's neutral starting atom:
+
+```toml
+[atoms.Ni]
+configuration = "[Ar] 3d=8 4s=2"   # symt: 3d9 4s1; "3d=5,3" gives the split
+```
+
+The atoms must stay neutral. symt's own inputs are kept as `*.symt`, and
+`pyrspthon init --atomdens-only` redoes the starting atoms and `atomdens`
+after a change. See [examples/03-antiferromagnet-NiO](examples/03-antiferromagnet-NiO).
+
 Disordered (partially occupied) sites are refused, and so are
-`--primitive`/`--symmetrize` for a structure that carries per-site magnetic
+`--reduce`/`--symmetrize` for a structure that carries per-site magnetic
 moments (spglib works by element and would drop them).
 
 The output checks of `scf`, `run` and `relax` stop RSPt when an energy
@@ -149,20 +180,34 @@ pyrspthon basis apply --reset            # write it; start the SCF afresh
 
 ```toml
 [basis]
-tails = [0.3, -0.9, -2.3]          # tail energies kappa^2 (Ry), numbered from 1
+tails = [0.3, -2.3, -1.5]          # tail energies kappa^2 (Ry), numbered from 1
 
 [basis.types.Ni]                   # element, type label, or type number
-core = "[Ne] 3s=0 3p=0"            # 3s/3p as semicore: kept with occupation 0
-orbitals = { 4s = [1, 2], 4p = [1, 2], 3d = [1, 2], 3s = [1, 2], 3p = [1, 2] }
-iest = { 4s = 20, 4p = 21 }        # energy-parameter flags (default 0)
+orbitals = ["4s", "4p", "3d", "3s", "3p"]          # symt's tails
+iest = { 4s = 20, 4p = 21 }        # the other basis channels: -1
 ```
 
 - **Core states.** `"[Ar]"` is a noble-gas core, `"3d"` a full shell, `"3p=0"` an empty
   (reference) state, `"5f5/2=2"` one j with an occupation, and
   `{ state = "5f5/2=2", flag = 2 }` sets a core flag. `zval` is updated.
-- **Orbitals** map `nl` to tail numbers. For each l the highest n goes in energy set 1
-  and the next n in set 2 (semicore), and so on. The principal quantum numbers
-  (`nqu`) follow from the orbitals.
+- **Orbitals.** A list gives symt's tails: s and p in energy set 1 get tails 1-3,
+  every other orbital gets tails 1-2. A table gives the tails yourself:
+  `{ 4s = [1, 2, 3], 3d = [1, 2] }`. Semicore orbitals (set 2 and higher)
+  that the core lists as occupied leave the core, with a warning.
+- **Energy sets.** For each l the highest n goes in energy set 1 and the next
+  n in set 2 (semicore), and so on. A set has a single principal quantum
+  number per l (`nqu`), so two n of one l always need different sets.
+  `sets = [["4s", "4p", "4d"], ["3d", "3s", "3p"]]` groups them yourself, set 1
+  first. Every orbital goes in exactly one set. A state named only in `sets`
+  (3s, 3p above) gets no basis functions: it only sets that set's n, and
+  `iest` may name it.
+- **Energy-parameter flags.** By default every basis channel gets `iest = -1`:
+  the band centre, recomputed in every RSPt run. symt writes 0, which RSPt
+  treats as -1 only in the first run (without an `eparm` file). After that
+  the energy is no longer recomputed and can leave its band ("Wrong node
+  count"). `pyrspthon init` therefore also writes -1 on symt's basis channels
+  for the types `[basis]` leaves alone. An explicit `iest` (including 0) is
+  kept. Channels without basis functions keep 0.
 - **Explicit arrays.** `bases`, `nqu` and `iest` can be given instead; `basis show`
   uses them only when the compact form cannot reproduce a file.
 - **Tails are global and numbered by position.** Changing the κ² of tail 2 changes it

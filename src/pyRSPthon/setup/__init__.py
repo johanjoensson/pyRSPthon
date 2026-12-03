@@ -7,5 +7,6 @@ from .structure import (
     parse_moments,
     prepare_atoms,
     reduction_note,
+    remake_atomdens,
     write_input,
 )

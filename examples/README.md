@@ -6,7 +6,7 @@ needed, and a README with the commands. Copy a directory and adapt it.
 
 | Directory | What it shows |
 |---|---|
-| [01-nonmagnetic-Cu](01-nonmagnetic-Cu) | Start from a `.cif`: non-spin-polarized fcc Cu, primitive cell on request, MT radii method |
+| [01-nonmagnetic-Cu](01-nonmagnetic-Cu) | Start from a `.cif`: non-spin-polarized fcc Cu, cell reduced on request, MT radii method |
 | [02-ferromagnet-Fe](02-ferromagnet-Fe) | Spin-polarized ferromagnet (bcc Fe), starting moments per element |
 | [03-antiferromagnet-NiO](03-antiferromagnet-NiO) | Antiferromagnet: per-site moments from an extended-xyz file (AFM NiO) |
 | [04-spin-orbit-Fe](04-spin-orbit-Fe) | Fully relativistic (spin-orbit, `fullrel`) with a spin axis |
@@ -108,8 +108,8 @@ Check the `2S/d` column of "Nearest neighbors" in `out` after the first
 iteration: it must stay below 1, and about 0.95 is good.
 
 **The structure is used exactly as given.** A CIF usually holds the
-conventional cell (4 atoms for fcc). Only `primitive = true` /
-`--primitive` reduces it, by element only, so never for a magnetic supercell.
+conventional cell (4 atoms for fcc). Only `reduce = true` /
+`--reduce` reduces it, by element only, so never for a magnetic supercell.
 
 **Rounded coordinates are completed.** symt compares positions to machine
 precision, so a special position rounded in a CIF (`0.333333`) breaks the
