@@ -109,8 +109,12 @@ class BasisSpec:
 
 # The default iest of a basis channel: the band centre, recomputed in every
 # RSPt run. RSPt itself turns 0 into -1 on basis channels only in the first
-# run (seteparm, without an eparm file) and leaves a 0 channel alone after
-# that, which lets the energy leave its band ("Wrong node count").
+# run (seteparm, without an eparm file). After that a 0 channel follows the
+# Broyden mixing towards the occupied centre of gravity (conden's ebar),
+# which can give its radial function a node too many ("Wrong node count").
+# Channels without basis functions keep 0: following ebar is the better
+# choice there (forcing -1 raised the total energy by 18-72 mRy for
+# Cu, Fe and NiO).
 BASIS_IEST = -1
 
 

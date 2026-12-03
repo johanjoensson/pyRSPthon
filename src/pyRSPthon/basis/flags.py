@@ -41,12 +41,19 @@ Energy-parameter flags iest (seteparm.F, senenus.F):
     eparm to 0 Ry).
 
     Every later run reads the energies from eparm and applies the flags of
-    the data file as they are: a channel with 0 is not recomputed (the
-    "energy reset" column of out stays empty) and keeps the value carried
-    over in eparm, so it no longer follows its band (Cu with symt's flags:
-    the 3d energy set in run 1 has a node too many in run 2). The carried
-    value is not strictly constant either; the 0 Ry of the l = 3..8
-    channels has moved by run 2. The warnings below about what seteparm
+    the data file as they are: senenus leaves a 0 channel alone (the
+    "energy reset" column of out stays empty). Every channel, whatever its
+    flag, is mixed at the end of each run (conpot: setev/broydn/unsetev)
+    towards ebar, the centre of gravity of the occupied l character of its
+    type and set (conden). With prnt(23) (symt's default) this happens in
+    the potential's Broyden vector; with prnt(22), and always in the first
+    run, separately ("ejac"). With neither, the energies are not mixed. The
+    mixed values go to eparm. The next run starts from them, and senenus
+    then overrides the channels with a nonzero flag. So a 0 channel follows
+    the occupied centre of gravity. In the first run, with pmix = 0.5, the
+    l = 3..8 channels of Cu go from 0 Ry to half their ebar, and the 3d goes
+    from 0.559 to 0.571 Ry, which has a node too many in the second
+    iteration's potential. The warnings below about what seteparm
     overrides describe the first run.
 
     senenus, per channel with iest != 0 (setene.F; the energies are those
@@ -71,8 +78,9 @@ Energy-parameter flags iest (seteparm.F, senenus.F):
              is matched against the deepest n of that l, wherever that n
              sits. Only l' = l is sensible (what symt writes); otherwise j
              indexes l''s list with l's slot.
-    0  no change: in the first run seteparm leaves 0 only on channels
-       without a basis; in later runs the energy stays where it is
+    0  no change by senenus (the energy keeps the value mixed towards the
+       occupied centre of gravity, see above); in the first run seteparm
+       leaves 0 only on channels without a basis
     anything else (5, 6, 11+lmax..19, > 20+lmax) is silently ignored.
     With core SIC, an iest 0 channel matching the SIC state gets the SIC
     energy (in the first run seteparm leaves no 0 on a basis channel).

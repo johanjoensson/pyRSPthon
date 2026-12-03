@@ -204,10 +204,14 @@ iest = { 4s = 20, 4p = 21 }        # the other basis channels: -1
 - **Energy-parameter flags.** By default every basis channel gets `iest = -1`:
   the band centre, recomputed in every RSPt run. symt writes 0, which RSPt
   treats as -1 only in the first run (without an `eparm` file). After that
-  the energy is no longer recomputed and can leave its band ("Wrong node
-  count"). `pyrspthon init` therefore also writes -1 on symt's basis channels
+  RSPt mixes a 0 channel, together with the potential, towards the centre
+  of gravity of the occupied l character in its set. For the 3d of Cu and
+  Fe, and the Ni 3s, the second iteration then has a node too many ("Wrong
+  node count"). `pyrspthon init` therefore also writes -1 on symt's basis channels
   for the types `[basis]` leaves alone. An explicit `iest` (including 0) is
-  kept. Channels without basis functions keep 0.
+  kept. Channels without basis functions keep 0, so they follow that centre
+  of gravity. Forcing them to -1 raised the total energy (Cu, Fe and NiO:
+  18-72 mRy).
 - **Explicit arrays.** `bases`, `nqu` and `iest` can be given instead; `basis show`
   uses them only when the compact form cannot reproduce a file.
 - **Tails are global and numbered by position.** Changing the κ² of tail 2 changes it

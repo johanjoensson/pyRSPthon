@@ -24,10 +24,11 @@ max_iter = 150
 
 # symt's default basis. pyrspthon gives every basis channel iest = -1
 # (the band centre, recomputed in every iteration) unless iest says
-# otherwise. symt writes 0, which RSPt turns into -1 only in the first run
-# (when there is no eparm file); after that the energy is no longer
-# recomputed and can leave its band, which stops the SCF with "Wrong node
-# count". 4s = 20 / 4p = 21 (symt's choice): matched to the logarithmic
+# otherwise. symt writes 0: RSPt then sets the energy only in the first run
+# (band centre, when there is no eparm file) and afterwards mixes it, with
+# the potential, towards the centre of gravity of the occupied l character.
+# Mixed that way, the Cu/Fe 3d and Ni 3s energies pick up a node too many in
+# the second iteration and the SCF stops with "Wrong node count". 4s = 20 / 4p = 21 (symt's choice): matched to the logarithmic
 # derivative of the lowest s / p shell.
 [basis]
 tails = [0.3, -2.3, -1.5]
