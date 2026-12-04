@@ -27,8 +27,9 @@ pyrspthon scf                         # SCF to convergence
 ```
 
 With `make_all = true`, `pyrspthon init` runs symt, writes the
-Brillouin-zone integration (`smearing`, below), runs `make data`, applies
-`[basis]` and builds `atomdens` (the atomic starting densities, with the
+Brillouin-zone integration (`smearing`, below), runs `make data`, writes
+pyrspthon's default basis into `[basis]` for the types it does not cover,
+applies `[basis]` and builds `atomdens` (the atomic starting densities, with the
 Makefile symt wrote in `atom/`). It needs the RSPt binaries (`symt`,
 `stick`, `atom`, and `make`), found through `rspt_bin_dir`, `$RSPTHOME/bin`
 or the `PATH` (`atom` only next to `stick` or in those directories). Every setting in a `pyrspthon.toml` can also be given on the

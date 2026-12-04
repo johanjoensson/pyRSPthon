@@ -64,24 +64,94 @@ def report_symmetry(atoms, rundir):
 def apply_basis(args):
     """
     Apply the [basis] of the input file to the freshly generated dataForm
-    and data, so the input file stays the source of truth. Types it does
-    not mention keep symt's basis, with iest -1 on the basis channels
-    (pyRSPthon.basis.spec.BASIS_IEST) instead of symt's 0.
+    and data, so the input file stays the source of truth. First the input
+    file gets pyrspthon's default basis (write_default_basis) for every
+    type its [basis] leaves out, and the default tails if it has none, so
+    the basis RSPt runs with is always spelled out there.
     """
     from pyRSPthon.basis import BasisSpec, apply, spec_from_config
 
     if not args.apply_basis:
         return
-    spec = spec_from_config(getattr(args, "_config", None) or {})
-    source = f"[basis] from {args._config_path}" if spec is not None else "iest -1 on the basis channels"
-    spec = spec or BasisSpec()
+    cfg = getattr(args, "_config", None) or {}
+    path = write_default_basis(args, spec_from_config(cfg))
+    if path is not None:
+        cfg = config.load_config(path)
+        args._config, args._config_path = cfg, path
+    spec = spec_from_config(cfg) or BasisSpec()
     spec.pin_all = True
     warnings = []
     changed = apply(args.output_dir, spec, backup=False, warnings=warnings)
     for w in warnings:
         print(f"warning: {w}", file=sys.stderr)
     if changed:
-        print(f"Applied {source} to {', '.join(changed)}")
+        print(f"Applied [basis] from {args._config_path} to {', '.join(changed)}")
+
+
+BASIS_NOTE = """\
+# [basis]: written by `pyrspthon init` from symt's orbitals and core, with
+# pyrspthon's default tails (all negative: a positive kappa^2 has a pole at
+# |k+G|^2 = kappa^2 that can wreck the SCF on dense meshes) and three tails
+# for every valence (set 1) orbital. Edit it freely: `pyrspthon init` applies
+# it after every symt run, `pyrspthon basis apply` in a set-up directory.
+"""
+
+
+def write_default_basis(args, spec):
+    """
+    Add pyrspthon's default basis to the input file for the types of the
+    fresh dataForm that spec (the input file's [basis], or None) does not
+    cover, and the default tails when [basis] has no tails. Creates
+    pyrspthon.toml in the calculation directory when there is no input
+    file. Returns the path written, or None when nothing was missing.
+    """
+    import re
+
+    from pyRSPthon.basis import spec_to_toml
+    from pyRSPthon.basis.spec import DEFAULT_TAILS, default_spec, resolve_types
+    from pyRSPthon._toml import toml_value
+    from pyRSPthon.datafile import DataFile
+
+    datafile = DataFile.read(os.path.join(args.output_dir, "dataForm"))
+    covered = set(resolve_types(datafile, spec)) if spec is not None else set()
+    missing = [t.index for t in datafile.types if t.index not in covered]
+    need_tails = spec is None or spec.tails is None
+    if not missing and not need_tails:
+        return None
+    dspec, comments = default_spec(datafile, missing)
+    path = getattr(args, "_config_path", None) or os.path.join(args.output_dir, config.CONFIG_NAME)
+    text = ""
+    if os.path.exists(path):
+        with open(path) as f:
+            text = f.read()
+    if text and not text.endswith("\n"):
+        text += "\n"
+    tails_line = (f"tails = {toml_value(list(DEFAULT_TAILS))}"
+                  "    # tail energies kappa^2 (Ry), referred to by number")
+    if spec is None:
+        text += ("\n" if text else "") + BASIS_NOTE + spec_to_toml(dspec, comments)
+    else:
+        if need_tails:
+            header = re.search(r"^\[basis\][ \t]*(#.*)?$", text, re.M)
+            first = re.search(r"^\[basis\.types\.", text, re.M)
+            if header:
+                text = text[:header.end()] + "\n" + tails_line + text[header.end():]
+            elif first:  # only [basis.types.X] tables: [basis] goes before them
+                text = text[:first.start()] + "[basis]\n" + tails_line + "\n\n" + text[first.start():]
+            else:
+                text += "\n[basis]\n" + tails_line + "\n"
+        if missing:
+            text += ("\n# added by `pyrspthon init`: pyrspthon's default basis for the "
+                     "types [basis] leaves out\n") + spec_to_toml(dspec, comments, header=False)
+    with open(path, "w") as f:
+        f.write(text)
+    what = []
+    if need_tails:
+        what.append("tails")
+    if missing:
+        what.append("[basis.types." + "], [basis.types.".join(dspec.types) + "]")
+    print(f"Wrote pyrspthon's default {' and '.join(what)} to {path}")
+    return path
 
 
 def bz_settings(args):

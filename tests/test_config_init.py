@@ -249,7 +249,7 @@ def test_config_init_reports_bad_structures(tmp_path):
     assert not (tmp_path / "pyrspthon.toml").exists()
 
 
-def test_with_basis_dumps_symt_default(tmp_path, monkeypatch):
+def test_with_basis_dumps_default_basis(tmp_path, monkeypatch):
     """--with-basis: symt/stick are faked by copying a known dataForm."""
     import pyRSPthon.setup as setup
 
@@ -262,6 +262,9 @@ def test_with_basis_dumps_symt_default(tmp_path, monkeypatch):
 
     text = config_cmd.default_basis(bulk("Fe", "bcc", 2.87))
     assert "[basis]" in text and "[basis.types.Fe]" in text
+    # symt's orbitals with pyrspthon's default (all-negative) tails
+    assert "tails = [-0.3, -1.5, -2.3]" in text
+    assert 'orbitals = ["4s", "4p", "3d", "3s", "3p"]' in text
     full = config_cmd.render_template(basis=text)
     cfg = __import__("tomllib").loads(full) if sys.version_info >= (3, 11) else None
     if cfg is not None:

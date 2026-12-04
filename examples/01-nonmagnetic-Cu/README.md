@@ -14,7 +14,11 @@ pyrspthon scf
 
 `smearing = "tetrahedron"` is symt's linear tetrahedron method; `pyrspthon
 kpts grid` writes the `tetra` file it needs next to `spts`. The `[basis]`
-section is symt's default basis. pyrspthon gives the energy parameters of
+section is pyrspthon's default basis, which `pyrspthon init` also writes by
+itself when the section is missing: symt's orbitals and core, the tails
+`[-0.3, -1.5, -2.3]` (symt's positive 0.3 has a free-electron pole that can
+wreck the SCF on dense meshes) and three tails for 4s, 4p and 3d (symt
+gives 3d two). pyrspthon gives the energy parameters of
 all basis channels `iest = -1` (the band centre, recomputed every
 iteration), except 4s/4p, which keep symt's 20/21. With symt's own 0,
 RSPt sets them only in the first run and then mixes them towards the

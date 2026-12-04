@@ -83,10 +83,10 @@ max_iter = 80
 # configuration = "[Ar] 3d=8 4s=2"            # replaces symt's shells; "3d=5,3": majority,minority
 
 # [basis]                       # LMTO basis and core (pyrspthon basis --help)
-# tails = [0.3, -2.3, -1.5]     # example tail energies kappa^2 (Ry); referred to by number (1-based)
+# tails = [-0.3, -1.5, -2.3]    # tail energies kappa^2 (Ry), the default; referred to by number (1-based)
 # [basis.types.Ni]              # an element, a type label or a type number
 #                               # (`pyrspthon basis show` prints the current basis)
-# orbitals = ["4s", "4p", "3d", "3s", "3p"]   # symt's tails; or { "4s" = [1, 2, 3], ... }
+# orbitals = ["4s", "4p", "3d", "3s", "3p"]   # default tails; or { "4s" = [1, 2, 3], ... }
 #                               # semicore (3s, 3p) leaves the core by itself
 # sets = [["4s", "4p", "3d"], ["3s", "3p"]]   # energy sets (default: highest n of each l in set 1)
 # iest = { "4s" = 20, "4p" = 21 }   # basis channels default to -1 (band centre)
@@ -237,8 +237,9 @@ def add_arguments(parser):
     p.add_argument(
         "--with-basis",
         action="store_true",
-        help="Run symt and stick in a scratch directory and write their "
-        "default basis into [basis] (needs the RSPt binaries)",
+        help="Run symt and stick in a scratch directory and write pyrspthon's "
+        "default basis (symt's orbitals, default tails) into [basis] (needs the "
+        "RSPt binaries; without it `pyrspthon init` writes [basis] itself)",
     )
     p.add_argument(
         "--rspt-bin-dir",
@@ -270,12 +271,13 @@ def write_template(args):
 
 def default_basis(atoms, bin_dir=None):
     """
-    symt's default basis for atoms as [basis] text: symt -all and stick run
-    in a scratch directory, the resulting dataForm is read back.
+    pyrspthon's default basis for atoms as [basis] text: symt -all and
+    stick run in a scratch directory, the resulting dataForm is read back
+    and given the default tails (pyRSPthon.basis.spec.default_spec).
     """
     import tempfile
 
-    from pyRSPthon.basis import spec_from_datafile, spec_to_toml
+    from pyRSPthon.basis import default_spec, spec_to_toml
     from pyRSPthon.datafile import DataFile
     from pyRSPthon.setup import make_all, write_input
 
@@ -289,12 +291,14 @@ def default_basis(atoms, bin_dir=None):
                 break
         else:
             raise RuntimeError("symt and stick produced no dataForm or data")
-    spec = spec_from_datafile(datafile)
-    text = spec_to_toml(spec)
+    spec, comments = default_spec(datafile)
+    text = spec_to_toml(spec, comments)
     return (
-        "# [basis]: symt's default basis for this structure (`pyrspthon basis --help`),\n"
-        "# from a non-spin-polarized, scalar-relativistic symt run. `pyrspthon init`\n"
-        "# applies it after every symt run; edit it here. Regenerate it (config init\n"
+        "# [basis]: pyrspthon's default basis for this structure (`pyrspthon basis\n"
+        "# --help`): symt's orbitals and core from a non-spin-polarized, scalar-\n"
+        "# relativistic symt run, all-negative tails, three tails per valence orbital.\n"
+        "# `pyrspthon init` applies it after every symt run (and writes it itself\n"
+        "# when [basis] is missing); edit it here. Regenerate it (config init\n"
         "# --with-basis --force) if you change spinpol, fullrel or lmax.\n" + text
     )
 

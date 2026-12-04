@@ -62,8 +62,9 @@ After changing `[atoms]` or the moment sizes,
 `atomdens` without rerunning symt. Changing a moment's sign changes the
 labels, which needs a full `pyrspthon init`.
 
-`[basis.types.Ni]` applies to both Ni types (`up` and `dn`); O keeps symt's
-basis. `fourier_grid = [40, 40, 40]` replaces symt's 32×32×32 interstitial
+`[basis.types.Ni]` applies to both Ni types (`up` and `dn`). Both tables are
+pyrspthon's default basis (all-negative tails, three for every valence orbital);
+without `[basis.types.O]`, `pyrspthon init` would write it into the file. `fourier_grid = [40, 40, 40]` replaces symt's 32×32×32 interstitial
 FFT mesh. With symt's mesh, the Fourier argument of the small O spheres is
 only 4, and `pyrspthon scf` stops with "Fourier mesh is not dense enough"
 (it needs 6; 36×36×36 gives 5).

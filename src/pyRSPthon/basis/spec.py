@@ -3,7 +3,7 @@ The [basis] section of pyrspthon.toml: LMTO basis and core configuration
 per atom type.
 
     [basis]
-    tails = [0.3, -2.3, -1.5]        # tail energies kappa^2 (Ry), an example;
+    tails = [-0.3, -1.5, -2.3]       # tail energies kappa^2 (Ry), the default;
                                      # a basis function names its tail by
                                      # number (1-based)
 
@@ -11,9 +11,16 @@ per atom type.
     orbitals = ["4s", "4p", "3d", "3s", "3p"]
     iest = { "4s" = 20, "4p" = 21 }  # energy-parameter flags (default 0)
 
-Orbitals given as a list (or a string "4s 4p 3d") get symt's tails: s and
-p in energy set 1 get tails 1-3, every other orbital tails 1-2 (as many as
-there are). A table gives the tails explicitly:
+Without tails, `pyrspthon init` uses DEFAULT_TAILS. They are all negative:
+a positive kappa^2 puts a pole in the structure constants on the sphere
+|k+G|^2 = kappa^2, and a k-point within ~1e-5 Ry of it wrecks the SCF.
+
+Orbitals given as a list (or a string "4s 4p 3d") get the default tails:
+every orbital in energy set 1 (valence s, p, d, f) gets tails 1-3,
+semicore orbitals (set 2 and up) tails 1-2 (as many as there are). symt
+gives set-1 d and f only two; with the default tails the third lowers the
+total energy by 0.1-0.9 mRy/atom for d (Na, Si, Cu, Al, Fe) and 0.1-0.5
+for f (Gd, Ce, U). A table gives the tails explicitly:
 
     orbitals = { "4s" = [1, 2, 3], "4p" = [1, 2, 3], "3d" = [1, 2],
                  "3s" = [1, 2], "3p" = [1, 2] }
@@ -66,8 +73,17 @@ from .notation import (
 
 TYPE_KEYS = {"core", "orbitals", "sets", "iest", "nqu", "bases"}
 
-# symt's tails (symt_etc.c v_tail/c_tail): s and p of set 1 get the
-# valence tails, everything else the first two
+# The default tail energies (kappa^2, Ry), all negative: a positive one has
+# a pole in the structure constants where |k+G|^2 = kappa^2, and a k-point
+# within ~1e-5 Ry of that sphere gives ghost states (within ~3e-5, no
+# convergence). symt writes [0.3, -2.3, -1.5].
+DEFAULT_TAILS = (-0.3, -1.5, -2.3)
+
+# The default tails of an orbital given in a list: every orbital of energy
+# set 1 (valence s, p, d, f) gets all three, semicore (set 2 and up) the
+# first two. symt (symt_etc.c v_tail/c_tail) gives only s and p three; the
+# third lowers the total energy by 0.1-0.9 mRy/atom for d (Na, Si, Cu, Al,
+# Fe) and 0.1-0.5 for f (Gd, Ce, U).
 VALENCE_TAILS = (1, 2, 3)
 OTHER_TAILS = (1, 2)
 
@@ -380,8 +396,8 @@ def _layout(ts):
 
 
 def default_tails(l, eset, ntls):
-    """symt's tails for an orbital of l in energy set eset."""
-    tails = VALENCE_TAILS if eset == 1 and l <= 1 else OTHER_TAILS
+    """The default tails for an orbital of l in energy set eset."""
+    tails = VALENCE_TAILS if eset == 1 else OTHER_TAILS
     return [t for t in tails if t <= ntls] or [1]
 
 
@@ -773,6 +789,53 @@ def spec_from_datafile(datafile):
     return spec
 
 
+def default_spec(datafile, indices=None):
+    """
+    pyrspthon's default basis for the types of a fresh symt datafile:
+    symt's core and orbitals, DEFAULT_TAILS, the default tails per orbital
+    (three for set 1, two for semicore, see default_tails) and iest BASIS_IEST on the
+    basis channels. indices: only these type numbers (default all); an
+    element whose types are all included gets one table keyed by element.
+    Returns (spec, {key: comment}).
+    """
+    df = copy.deepcopy(datafile)
+    for t in df.types:
+        pin_basis_channels(t)
+    wanted = {t.index for t in df.types} if indices is None else set(indices)
+    labels = [t.label for t in df.types]
+    by_element = {}
+    for t in df.types:
+        by_element.setdefault(t.element, []).append(t)
+    spec = BasisSpec(tails=list(DEFAULT_TAILS))
+    comments = {}
+
+    def one(t):
+        ts = type_spec_from_block(t, df)
+        if ts.orbitals is not None:
+            ts.orbitals = dict.fromkeys(ts.orbitals)  # the default tails
+        return ts
+
+    for element, types in by_element.items():
+        chosen = [t for t in types if t.index in wanted]
+        if not chosen:
+            continue
+        specs = [one(t) for t in chosen]
+        if len(chosen) == len(types) and all(ts == specs[0] for ts in specs):
+            spec.types[element] = specs[0]
+            comments[element] = _type_comment(chosen)
+            continue
+        for t, ts in zip(chosen, specs):
+            key = t.label if labels.count(t.label) == 1 and t.label != t.element else str(t.index)
+            spec.types[key] = ts
+            comments[key] = _type_comment([t])
+    return spec, comments
+
+
+def _type_comment(types):
+    """'type 1 (26a), 1 atom(s), Z = 26; ...' as `pyrspthon basis show` writes it."""
+    return "; ".join(f"type {t.index} ({t.label}), {t.natom} atom(s), Z = {t.z:g}" for t in types)
+
+
 # --------------------------------------------------------------------------
 # Spec -> TOML text
 # --------------------------------------------------------------------------
@@ -806,17 +869,21 @@ def type_table(ts):
     return table
 
 
-def spec_to_toml(spec, comments=None):
+def spec_to_toml(spec, comments=None, header=True):
     """
     The [basis] section text for spec. comments: {type key: comment}.
+    header=False: only the [basis.types.<key>] tables (to add to a [basis]
+    that exists).
     """
     comments = comments or {}
-    lines = ["[basis]"]
-    if spec.tails is not None:
-        lines.append(
-            f"tails = {_toml_value(spec.tails)}"
-            "    # tail energies kappa^2 (Ry), referred to by number"
-        )
+    lines = []
+    if header:
+        lines.append("[basis]")
+        if spec.tails is not None:
+            lines.append(
+                f"tails = {_toml_value(spec.tails)}"
+                "    # tail energies kappa^2 (Ry), referred to by number"
+            )
     for key, ts in spec.types.items():
         lines.append("")
         header = f"[basis.types.{_toml_key(key)}]"
@@ -825,4 +892,4 @@ def spec_to_toml(spec, comments=None):
         lines.append(header)
         for name, value in type_table(ts).items():
             lines.append(f"{name} = {_toml_value(value)}")
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines).lstrip("\n") + "\n"

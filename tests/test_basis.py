@@ -385,22 +385,145 @@ def test_green_inp_check_after_basis_change(tmp_path):
 BCC_FE = os.path.join(FIXTURES, "datafiles", "dataForm_bccFe")
 
 
-def test_orbital_list_gets_symts_tails():
+def test_orbital_table_reproduces_symt():
     text = read(BCC_FE)
     datafile = DataFile.parse(text)
-    build(datafile, spec_of('[basis]\n[basis.types.Fe]\norbitals = "4s 4p 3d 3s 3p"\n'
-                            "iest = { 4s = 20, 4p = 21, 3d = 0, 3s = 0, 3p = 0 }"))
+    build(datafile, spec_of(
+        '[basis]\n[basis.types.Fe]\n'
+        'orbitals = { 4s = [1, 2, 3], 4p = [1, 2, 3], 3d = [1, 2], 3s = [1, 2], 3p = [1, 2] }\n'
+        "iest = { 4s = 20, 4p = 21, 3d = 0, 3s = 0, 3p = 0 }"))
     assert datafile.render() == text
     assert datafile.warnings == []
 
 
-def test_default_tails_follow_symt():
-    from pyRSPthon.basis.spec import default_tails
+def test_orbital_list_gets_default_tails():
+    datafile = DataFile.read(BCC_FE)
+    build(datafile, spec_of('[basis.types.Fe]\norbitals = "4s 4p 3d 3s 3p"'))
+    tails = {}
+    for b in datafile.types[0].bases:
+        tails.setdefault((b.l, b.eset), []).append(b.tail)
+    # valence s, p and d three tails, semicore two
+    assert tails == {(0, 1): [1, 2, 3], (1, 1): [1, 2, 3], (2, 1): [1, 2, 3],
+                     (0, 2): [1, 2], (1, 2): [1, 2]}
 
+
+def test_default_tails():
+    from pyRSPthon.basis.spec import DEFAULT_TAILS, default_tails
+
+    assert all(t < 0 for t in DEFAULT_TAILS) and len(DEFAULT_TAILS) == 3
     assert default_tails(0, 1, 3) == [1, 2, 3]
-    assert default_tails(2, 1, 3) == [1, 2]
+    assert default_tails(2, 1, 3) == [1, 2, 3]
+    assert default_tails(3, 1, 3) == [1, 2, 3]
     assert default_tails(1, 2, 3) == [1, 2]
     assert default_tails(0, 1, 2) == [1, 2]
+
+
+def test_default_spec_from_symt():
+    from pyRSPthon.basis import default_spec
+    from pyRSPthon.basis.spec import DEFAULT_TAILS
+
+    symt = DataFile.read(BCC_FE)
+    spec, comments = default_spec(symt)
+    assert spec.tails == list(DEFAULT_TAILS)
+    assert list(spec.types) == ["Fe"] and "Z = 26" in comments["Fe"]
+    text = spec_to_toml(spec, comments)
+    assert 'orbitals = ["4s", "4p", "3d", "3s", "3p"]' in text
+    assert "iest = { 4s = 20, 4p = 21 }" in text  # symt's 0 -> -1, not written
+    build(symt, spec_of(text))
+    assert [t.ksq for t in symt.tails] == list(DEFAULT_TAILS)
+    assert sum(b.l == 2 for b in symt.types[0].bases) == 3
+    assert symt.types[0].iest[0][0][:3] == [20, 21, -1]
+
+
+def test_default_spec_gives_valence_f_three_tails():
+    from pyRSPthon.basis import default_spec
+
+    pr = DataFile.read(os.path.join(FIXTURES, "datafiles", "dataForm_Pr"))
+    spec, comments = default_spec(pr)
+    build(pr, spec_of(spec_to_toml(spec, comments)))
+    for t in pr.types:
+        tails = {}
+        for b in t.bases:
+            tails.setdefault((b.l, b.eset), []).append(b.tail)
+        assert tails[(3, 1)] == [1, 2, 3]
+        assert all(v == [1, 2, 3] for (l, k), v in tails.items() if k == 1)
+        assert all(v == [1, 2] for (l, k), v in tails.items() if k > 1)
+
+
+def test_default_spec_of_some_types():
+    from pyRSPthon.basis import default_spec
+
+    nio = DataFile.read(os.path.join(FIXTURES, "datafiles", "dataForm_NiO"))
+    o = [t.index for t in nio.types if t.element == "O"]
+    ni = [t.index for t in nio.types if t.element == "Ni"]
+    spec, _ = default_spec(nio, o)
+    assert list(spec.types) == ["O"]
+    spec, _ = default_spec(nio, ni[:1])  # one of several Ni types: keyed by type
+    assert list(spec.types) == ["28a"]
+
+
+# --------------------------------------------------------------------------
+# pyrspthon init writes the default basis into pyrspthon.toml
+# --------------------------------------------------------------------------
+
+
+def _init_args(tmp_path, datafile, config_text=None):
+    import argparse
+
+    from pyRSPthon import config
+
+    shutil.copy(os.path.join(FIXTURES, "datafiles", datafile), tmp_path / "dataForm")
+    path = None
+    if config_text is not None:
+        path = tmp_path / "pyrspthon.toml"
+        path.write_text(config_text)
+        path = str(path)
+    cfg = config.load_config(path) if path else {}
+    return argparse.Namespace(output_dir=str(tmp_path), _config=cfg, _config_path=path)
+
+
+def _spec_of_file(path):
+    with open(path, "rb") as f:
+        return spec_from_table(tomllib.load(f)["basis"])
+
+
+def test_init_writes_default_basis(tmp_path):
+    from pyRSPthon.basis.spec import DEFAULT_TAILS
+    from pyRSPthon.cli.rspt_structure import write_default_basis
+
+    args = _init_args(tmp_path, "dataForm_bccFe")
+    path = write_default_basis(args, None)
+    assert path == str(tmp_path / "pyrspthon.toml")
+    spec = _spec_of_file(path)
+    assert spec.tails == list(DEFAULT_TAILS) and list(spec.types) == ["Fe"]
+    assert write_default_basis(args, spec) is None  # nothing missing: no change
+
+
+def test_init_completes_a_partial_basis(tmp_path):
+    from pyRSPthon.basis.spec import DEFAULT_TAILS
+    from pyRSPthon.cli.rspt_structure import write_default_basis
+
+    text = '[structure]\nspinpol = true\n\n[basis.types.Ni]\norbitals = ["4s", "4p", "3d"]\n'
+    args = _init_args(tmp_path, "dataForm_NiO", text)
+    path = write_default_basis(args, _spec_of_file(args._config_path))
+    written = open(path).read()
+    assert written.startswith(text.split("[basis.types.Ni]")[0])
+    # [basis] with the tails goes before the existing type table, O is added
+    assert written.index("[basis]\ntails") < written.index("[basis.types.Ni]") < written.index("[basis.types.O]")
+    spec = _spec_of_file(path)
+    assert spec.tails == list(DEFAULT_TAILS) and set(spec.types) == {"Ni", "O"}
+    assert spec.types["Ni"].orbitals == dict.fromkeys([(4, 0), (4, 1), (3, 2)])
+    assert write_default_basis(args, spec) is None
+
+
+def test_init_keeps_given_tails(tmp_path):
+    from pyRSPthon.cli.rspt_structure import write_default_basis
+
+    text = "[basis]\ntails = [0.3, -2.3, -1.5]\n"
+    args = _init_args(tmp_path, "dataForm_bccFe", text)
+    path = write_default_basis(args, _spec_of_file(args._config_path))
+    spec = _spec_of_file(path)
+    assert spec.tails == [0.3, -2.3, -1.5] and list(spec.types) == ["Fe"]
 
 
 def test_semicore_orbitals_leave_the_core():
@@ -424,7 +547,7 @@ def test_explicit_sets_group_channels():
     # set 1 has no d orbital: its d channel takes the lowest shell above the core
     assert fe.nqu[0][0][:3] == [4, 4, 3] and fe.nqu[1][0][:3] == [3, 3, 3]
     assert fe.iest[1][0][2] == -1
-    # 3d is in set 2 now: symt's tails for set >= 2
+    # 3d is in set 2 now: two tails, as every set >= 2
     assert [b.tail for b in fe.bases if b.l == 2] == [1, 2]
     toml = spec_to_toml(spec_from_datafile(datafile))
     assert 'sets = [["4s", "4p"], ["3s", "3p", "3d"]]' in toml

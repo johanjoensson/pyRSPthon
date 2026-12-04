@@ -118,7 +118,9 @@ pyrspthon scf                    # (pyrspthon kpts path: spts.band for bands)
 - `[kpoints.path] path`: the first continuous segment of ASE's path for the
   Bravais lattice.
 - `--with-basis` runs `symt` and `stick` in a scratch directory and writes
-  their default basis into `[basis]` (needs the RSPt binaries).
+  pyrspthon's default basis (symt's orbitals, the default tails) into
+  `[basis]` (needs the RSPt binaries). Without it, `pyrspthon init` writes
+  `[basis]` into the file itself.
 
 Coordinates within `--pad-tol` (default 1e-4) of a multiple of 1/24 are
 written as that fraction in full (`0.333333` -> 1/3): symt compares
@@ -166,9 +168,12 @@ parameter has the wrong number of radial nodes; `--warn-node-count`
 
 ### LMTO basis and core configuration
 
-symt chooses the basis and the core from Z. The `[basis]` section changes it
-per atom type, and `pyrspthon basis apply` writes it to both `dataForm` and
-`data` (`make data` regenerates `data` from `dataForm`), with `*.orig`
+symt chooses the orbitals and the core from Z. The `[basis]` section of
+`pyrspthon.toml` is the source of truth for the basis: `pyrspthon init`
+writes pyrspthon's default basis into it for every type it does not cover
+(the whole section when there is none, the default `tails` when it has
+none), then applies it. `pyrspthon basis apply` writes it to both `dataForm`
+and `data` (`make data` regenerates `data` from `dataForm`), with `*.orig`
 backups. Start from the current basis:
 
 ```bash
@@ -180,19 +185,32 @@ pyrspthon basis apply --reset            # write it; start the SCF afresh
 
 ```toml
 [basis]
-tails = [0.3, -2.3, -1.5]          # tail energies kappa^2 (Ry), numbered from 1
+tails = [-0.3, -1.5, -2.3]         # tail energies kappa^2 (Ry), numbered from 1
 
 [basis.types.Ni]                   # element, type label, or type number
-orbitals = ["4s", "4p", "3d", "3s", "3p"]          # symt's tails
+orbitals = ["4s", "4p", "3d", "3s", "3p"]          # the default tails
 iest = { 4s = 20, 4p = 21 }        # the other basis channels: -1
 ```
+
+- **Default tails.** pyrspthon's default is `tails = [-0.3, -1.5, -2.3]`,
+  all negative; symt writes `[0.3, -2.3, -1.5]`. A positive κ² puts a pole in
+  the structure constants on the sphere |k+G|² = κ². A k-point within about
+  1e-5 Ry of it gives ghost states (eigenvalue sums of -1e8 Ry), and within
+  about 3e-5 Ry the SCF does not converge. The chance of a mesh hitting that
+  grows with the number of k-points and the cell volume: for one-atom fcc/bcc
+  cells about 2-3 % at 32³ and 7-9 % at 48³ for κ² = 0.3; supercells and
+  lattice-constant scans hit it more often. Negative tails have no pole.
 
 - **Core states.** `"[Ar]"` is a noble-gas core, `"3d"` a full shell, `"3p=0"` an empty
   (reference) state, `"5f5/2=2"` one j with an occupation, and
   `{ state = "5f5/2=2", flag = 2 }` sets a core flag. `zval` is updated.
-- **Orbitals.** A list gives symt's tails: s and p in energy set 1 get tails 1-3,
-  every other orbital gets tails 1-2. A table gives the tails yourself:
-  `{ 4s = [1, 2, 3], 3d = [1, 2] }`. Semicore orbitals (set 2 and higher)
+- **Orbitals.** A list gives the default tails: every orbital in energy set
+  1 (valence s, p, d, f) gets tails 1-3, semicore orbitals (set 2 and up)
+  tails 1-2 (symt gives d and f only two). The third tail lowers the total
+  energy by 0.1-0.9 mRy/atom for d (Na, Si, Cu, Al, Fe) and 0.1-0.5 for f
+  (Gd, Ce, U), and outweighs dropping symt's positive tail. f needs the
+  shallow tail too: without -0.3 it loses 0.1-1.4 mRy/atom. A table
+  gives the tails yourself: `{ 4s = [1, 2, 3], 3d = [1, 2] }`. Semicore orbitals (set 2 and higher)
   that the core lists as occupied leave the core, with a warning.
 - **Energy sets.** For each l the highest n goes in energy set 1 and the next
   n in set 2 (semicore), and so on. A set has a single principal quantum
@@ -207,9 +225,8 @@ iest = { 4s = 20, 4p = 21 }        # the other basis channels: -1
   RSPt mixes a 0 channel, together with the potential, towards the centre
   of gravity of the occupied l character in its set. For the 3d of Cu and
   Fe, and the Ni 3s, the second iteration then has a node too many ("Wrong
-  node count"). `pyrspthon init` therefore also writes -1 on symt's basis channels
-  for the types `[basis]` leaves alone. An explicit `iest` (including 0) is
-  kept. Channels without basis functions keep 0, so they follow that centre
+  node count"). The basis `pyrspthon init` writes therefore has -1 on symt's basis
+  channels. An explicit `iest` (including 0) is kept. Channels without basis functions keep 0, so they follow that centre
   of gravity. Forcing them to -1 raised the total energy (Cu, Fe and NiO:
   18-72 mRy).
 - **Explicit arrays.** `bases`, `nqu` and `iest` can be given instead; `basis show`
@@ -217,8 +234,9 @@ iest = { 4s = 20, 4p = 21 }        # the other basis channels: -1
 - **Tails are global and numbered by position.** Changing the κ² of tail 2 changes it
   for every type that uses tail 2, including types `[basis]` does not mention.
   Appending tails is safe.
-- **Types not mentioned keep their basis.** Element settings apply to all
-  types of that element, and a type label or number overrides them.
+- **Types not mentioned keep their basis** in `pyrspthon basis apply`
+  (`pyrspthon init` writes a table for them first). Element settings apply to
+  all types of that element, and a type label or number overrides them.
 - **Checks.** The edit is checked before anything is written. It catches an occupied
   core state that is also a valence orbital, tail numbers out of range, and
   RSPt's own core-flag rules.
@@ -230,8 +248,9 @@ iest = { 4s = 20, 4p = 21 }        # the other basis channels: -1
   iest 9 on a basis channel.
 - **Restart files.** `--reset` moves `pot`, `eparm`, their `*_last` copies, `convergence` and
   `jacob*` aside, so the next SCF starts from atomic densities.
-- **`init --make-all`.** It applies `[basis]` after regenerating the files, so the input file
-  stays the source of truth.
+- **`init --make-all`.** It first writes pyrspthon's default basis into the input file for
+  the types `[basis]` does not cover (and the default `tails` if it has none), then applies
+  `[basis]` after regenerating the files, so the input file stays the source of truth.
 
 ### Standalone scripts
 

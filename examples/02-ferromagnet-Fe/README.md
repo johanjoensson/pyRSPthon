@@ -21,7 +21,8 @@ pyrspthon kpts grid
 pyrspthon scf
 ```
 
-The basis channels get `iest = -1` (band centre) by default, as in
+The `[basis]` is pyrspthon's default basis (all-negative tails, three for
+4s, 4p and 3d), and the basis channels get `iest = -1` (band centre), as in
 [01-nonmagnetic-Cu](../01-nonmagnetic-Cu).
 
 An element key sets all atoms of an element alike; a site number (1-based, in
