@@ -123,8 +123,10 @@ def add_check_arguments(parser):
         "--warn-node-count",
         action="store_true",
         help="Only warn when an energy parameter has the wrong number of radial "
-        "nodes ('*' in the energy parameters of out); by default RSPt is stopped, "
-        "since the basis does not fit the state.",
+        "nodes ('*' in the energy parameters of out). By default RSPt is stopped "
+        "when this happens on a basis channel, or when a channel drops below its "
+        "n window; a channel without basis functions with a node too many (it "
+        "only augments its set) is always just a warning.",
     )
     group.add_argument(
         "--no-check-rspt",

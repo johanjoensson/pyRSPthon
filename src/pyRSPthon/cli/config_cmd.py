@@ -56,7 +56,7 @@ max_iter = 80
 # e_conv = 1e-6
 # max_solver_it = 1             # DMFT: RSPt runs per SCF iteration
 # save = false
-# warn_node_count = true        # wrong node count: warn instead of stopping
+# warn_node_count = true        # wrong node count on a basis channel: warn instead of stopping
 
 [run]                           # pyrspthon run (a single RSPt invocation)
 # keep_density = true           # restore pot/eparm/sig afterwards

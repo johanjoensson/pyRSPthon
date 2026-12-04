@@ -25,7 +25,8 @@ def add_launcher_args(p):
                    help="reset: reuse pot/eparm with a fresh iteration counter (default); keep: leave the counter (can falsely converge)")
     p.add_argument("--max-core-leakage", type=float, default=1e-3)
     p.add_argument("--warn-node-count", action="store_true",
-                   help="Only warn about energy parameters with the wrong number of nodes")
+                   help="Only warn about energy parameters with the wrong number of nodes "
+                   "(channels without basis functions with a node too many only warn anyway)")
     p.add_argument("--no-check-rspt", action="store_false", dest="check_rspt")
 
 

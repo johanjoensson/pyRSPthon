@@ -84,7 +84,10 @@ need a finer mesh, see [03-antiferromagnet-NiO](03-antiferromagnet-NiO).
 **Wrong node count.** RSPt marks an energy parameter whose radial solution
 has the wrong number of nodes (`npr(mt) .ne. npr` in "Energy parameters" in
 `out`); `pyrspthon scf`/`run`/`relax` then stop with "Wrong node count for
-type T, energy set E, l L". With symt's default flags, 3d (and semicore
+type T, energy set E, l L" when that channel has basis functions (or has
+fewer nodes than expected); on a channel without basis functions a node too
+many is only a warning, since such a channel only augments its set inside
+the sphere. With symt's default flags, 3d (and semicore
 3s/3p) energy parameters of transition metals can drift out of their band
 in the first iterations. The examples 01-04 pin them to the band centre in
 `[basis]` (`iest = -1`). `--warn-node-count` (`warn_node_count = true` in

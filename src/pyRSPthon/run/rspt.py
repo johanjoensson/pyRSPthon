@@ -23,27 +23,82 @@ class NodeCountError(RuntimeError):
     """An energy parameter has the wrong number of radial nodes (RSPt's '*')."""
 
 
-def node_count_message(t, e, l):
+def node_count_message(t, e, l, npr=None, nprt=None):
+    found = ""
+    if npr is not None and nprt is not None:
+        found = f" (n = {npr} expected, the radial function has n = {nprt})"
     return (
-        f"Wrong node count for type {t}, energy set {e}, l {l}: RSPt flagged "
+        f"Wrong node count for type {t}, energy set {e}, l {l}{found}: RSPt flagged "
         "('*' in 'Energy parameters' in out) that the energy parameter found a "
-        "radial solution with the wrong number of nodes, i.e. the basis does not "
-        "fit this state. Change the basis (pyrspthon basis, [basis] in "
+        "radial solution with the wrong number of nodes, i.e. it lies outside the "
+        "energy window of this principal quantum number (a basis channel, or one "
+        "pulled down towards a deeper shell). Change the basis (pyrspthon basis, [basis] in "
         "pyrspthon.toml: energy set / iest of this l), or continue anyway with "
         "--warn-node-count (warn_node_count = true)"
     )
 
 
-def check_reset_fields(fields: list[str], t: int, e: int, l: int, on_wrong="error"):
+def augmentation_node_count_message(t, e, l, npr, nprt):
+    return (
+        f"Wrong node count for type {t}, energy set {e}, l {l} (n = {npr} "
+        f"expected, the radial function has n = {nprt}): set {e} has no l = {l} "
+        f"basis function, so this channel only augments the l = {l} part of set "
+        f"{e}'s basis functions inside the sphere. Its energy follows the occupied "
+        "centre of gravity (iest 0) and lies just above the top of the n window, "
+        "which does not affect RSPt (it never uses the node count); in the cases "
+        "tested it moved back within a few iterations. "
+        f"iest -1 on this channel (set {e}, l {l} in data) keeps it in the window"
+    )
+
+
+def basis_channels(fname: str = "data"):
     """
-    Check the node reset flag. When it is set: raise NodeCountError
-    (on_wrong="error"), log a warning ("warn") or do nothing ("ignore").
+    The (type, energy set, l) channels that have basis functions, from the
+    Bases lists of the data file, or None when the file cannot be read (the
+    node-count check then treats every channel as a basis channel).
+    """
+    from pyRSPthon.datafile.datafile import DataFile
+
+    try:
+        datafile = DataFile.read(fname)
+    except FileNotFoundError:
+        return None
+    except Exception as exc:  # unparsable: stay strict, but say so
+        logger.warning(
+            f"Could not read the bases from {fname} ({exc}); every wrong node "
+            "count is treated as one on a basis channel"
+        )
+        return None
+    return {(t.index, b.eset, b.l) for t in datafile.types for b in t.bases}
+
+
+def check_reset_fields(
+    fields: list[str],
+    t: int,
+    e: int,
+    l: int,
+    on_wrong="error",
+    basis=None,
+    warn_augmentation=True,
+):
+    """
+    Check the node reset flag ("npr(mt) .ne. npr"). When it is set on a basis
+    channel, or the radial function has fewer nodes than expected: raise
+    NodeCountError (on_wrong="error"), log a warning ("warn") or do nothing
+    ("ignore"). A channel without basis functions whose radial function has
+    a node too many only augments its set inside the sphere: that is logged
+    as a warning unless on_wrong is "ignore" or warn_augmentation is False.
     Parameters:
     ===========
     fields: list[str] - all fields for the energy parameters
     t: int            - type
     e: int            - energy set
     l: int            - l quantum number
+    on_wrong: str     - "error", "warn" or "ignore"
+    basis: set | None - (type, set, l) channels with basis functions
+                        (basis_channels); None counts every channel as one
+    warn_augmentation: bool - Log the warning for channels without basis
+                        functions (False: already reported)
     Returns:
     ========
     t: int            - type checked
@@ -65,10 +120,14 @@ def check_reset_fields(fields: list[str], t: int, e: int, l: int, on_wrong="erro
     elif len(fields) != 8:
         return t, e, l
     if fields[-3] == "*":
-        if on_wrong == "error":
-            raise NodeCountError(node_count_message(t, e, l))
-        if on_wrong == "warn":
-            logger.warning(node_count_message(t, e, l))
+        npr, nprt = int(fields[-8]), int(fields[-7])
+        if basis is not None and (t, e, l) not in basis and nprt > npr:
+            if warn_augmentation and on_wrong != "ignore":
+                logger.warning(augmentation_node_count_message(t, e, l, npr, nprt))
+        elif on_wrong == "error":
+            raise NodeCountError(node_count_message(t, e, l, npr, nprt))
+        elif on_wrong == "warn":
+            logger.warning(node_count_message(t, e, l, npr, nprt))
     return t, e, l
 
 
@@ -203,6 +262,7 @@ def check_rspt_run(
     on_wrong = "error"
     if warn_node_count:
         on_wrong = "ignore" if node_count_checked else "warn"
+    basis = basis_channels()
     check_overlapping_mt = False
     check_reset = False
     check_fourier = False
@@ -232,7 +292,10 @@ def check_rspt_run(
                     for _ in range(4):
                         line = next(f, "")
                 if check_reset:
-                    t, e, l = check_reset_fields(line.strip().split(), t, e, l, on_wrong)
+                    t, e, l = check_reset_fields(
+                        line.strip().split(), t, e, l, on_wrong, basis,
+                        warn_augmentation=not node_count_checked,
+                    )
                 if "Lm    m1    m2    m3" in line:
                     check_fourier = False
                 if "Fourier transform parameters" in line:
@@ -324,6 +387,8 @@ def check_early_fail(proc: subprocess.Popen, warn_node_count: bool = False):
     t = 0
     e = 0
     l = -1
+    basis = basis_channels()
+    on_wrong = "warn" if warn_node_count else "error"
     lines = follow_lines("out", proc)
     line = ""
     try:
@@ -345,7 +410,7 @@ def check_early_fail(proc: subprocess.Popen, warn_node_count: bool = False):
                     line = next(lines, "")
             if check_reset:
                 t, e, l = check_reset_fields(
-                    line.strip().split(), t, e, l, "warn" if warn_node_count else "error"
+                    line.strip().split(), t, e, l, on_wrong, basis
                 )
     except (ValueError, IndexError) as exc:
         raise RuntimeError(

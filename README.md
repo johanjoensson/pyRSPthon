@@ -161,9 +161,17 @@ Disordered (partially occupied) sites are refused, and so are
 `--reduce`/`--symmetrize` for a structure that carries per-site magnetic
 moments (spglib works by element and would drop them).
 
-The output checks of `scf`, `run` and `relax` stop RSPt when an energy
-parameter has the wrong number of radial nodes; `--warn-node-count`
-(`warn_node_count = true`) makes that a warning. See
+The output checks of `scf`, `run` and `relax` stop RSPt when the energy
+parameter of a basis channel has the wrong number of radial nodes;
+`--warn-node-count` (`warn_node_count = true`) makes that a warning. A
+channel without basis functions (an l that its energy set has no orbital
+for) only augments that set's basis functions inside the sphere. When its
+energy, which follows the occupied centre of gravity, gives it a node too
+many, pyrspthon only warns: RSPt never uses the node count, the augmentation
+is continuous across that boundary. In the case tested (Cu at +3 %, symt's
+tails) the flag appeared in one iteration only, and the run converged
+0.2 mRy below the one with that channel pinned to -1. A channel pulled *below* its n window, towards a
+deeper shell, still stops the run. See
 [examples/README.md](examples/README.md) for a basis that avoids it.
 
 ### LMTO basis and core configuration

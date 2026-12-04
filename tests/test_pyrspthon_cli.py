@@ -367,6 +367,54 @@ def test_wrong_node_count_is_fatal_unless_asked_to_warn(tmp_path, monkeypatch, c
     assert "node count" not in caplog.text
 
 
+def _out_with_row(row):
+    return OUT_WITH_WRONG_NODES.replace(
+        " 1  1  0  4  4   2.7622308      -6.039  - * - -\n", row + "\n"
+    )
+
+
+def test_wrong_node_count_on_a_channel_without_basis_functions_warns(
+    tmp_path, monkeypatch, caplog
+):
+    """data_nio: type 1 has set-1 bases for l = 0, 1, 2 only."""
+    from pyRSPthon.run.rspt import NodeCountError, check_rspt_run
+
+    monkeypatch.chdir(tmp_path)
+    shutil.copy(os.path.join(FIXTURES, "data_nio"), tmp_path / "data")
+    limits = dict(h_max=3, max_boundary_mismatch=1e-3, max_core_leakage=1e-3)
+
+    # l = 3: no basis function, a node too many -> only a warning
+    (tmp_path / "out").write_text(_out_with_row(" 1  1  3  4  5   0.9000000       1.200  - * - -"))
+    with caplog.at_level("WARNING", logger="pyRSPthon.runs.rspt"):
+        check_rspt_run(**limits)
+    assert "type 1, energy set 1, l 3 (n = 4 expected, the radial function has n = 5)" in caplog.text
+    assert "only augments" in caplog.text
+    caplog.clear()
+    # already reported while RSPt ran: not repeated afterwards
+    with caplog.at_level("WARNING", logger="pyRSPthon.runs.rspt"):
+        check_rspt_run(**limits, node_count_checked=True)
+    assert "node count" not in caplog.text
+
+    # l = 2 is a basis channel: still fatal
+    (tmp_path / "out").write_text(_out_with_row(" 1  1  2  3  4   0.9000000       1.200  - * - -"))
+    with pytest.raises(NodeCountError, match="type 1, energy set 1, l 2"):
+        check_rspt_run(**limits)
+    # ... also in the pass after RSPt finished
+    with pytest.raises(NodeCountError, match="type 1, energy set 1, l 2"):
+        check_rspt_run(**limits, node_count_checked=True)
+
+    # no basis function, but pulled below the window (towards a deeper shell): fatal
+    (tmp_path / "out").write_text(_out_with_row(" 1  1  3  5  4  -3.0000000       1.200  - * - -"))
+    with pytest.raises(NodeCountError, match="type 1, energy set 1, l 3"):
+        check_rspt_run(**limits)
+
+    # without a readable data file every channel counts as a basis channel
+    (tmp_path / "data").unlink()
+    (tmp_path / "out").write_text(_out_with_row(" 1  1  3  4  5   0.9000000       1.200  - * - -"))
+    with pytest.raises(NodeCountError, match="type 1, energy set 1, l 3"):
+        check_rspt_run(**limits)
+
+
 def test_warn_node_count_toml_key_is_known(tmp_path):
     """warn_node_count is a setting of scf, run and relax in pyrspthon.toml."""
     from pyRSPthon.cli import config_cmd
